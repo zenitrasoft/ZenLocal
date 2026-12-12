@@ -1395,15 +1395,16 @@ async fn recover_database(state: State<'_, AppState>) -> Result<String, StartErr
     let mut services = state.services.lock().unwrap();
     services.stop(Service::Mariadb, &state.paths);
     let aside = backup::set_aside_data(&state.paths, "broken").map_err(fail)?;
-    services
-        .start(Service::Mariadb, &state.paths, &settings)
-        .map_err(|e| {
-            fail(format!(
-                "{}\nThe old data is in {}.",
-                e.message,
-                aside.display()
-            ))
-        })?;
+    if let Err(e) = services.start(Service::Mariadb, &state.paths, &settings) {
+        // Otherwise the next start would quietly set up an empty server in its place.
+        services.stop(Service::Mariadb, &state.paths);
+        let data = state.paths.data();
+        let _ = fs::remove_dir_all(&data);
+        return Err(fail(match rename(&aside, &data) {
+            Ok(()) => format!("{}\nThe data was left as it was.", e.message),
+            Err(_) => format!("{}\nThe old data is in {}.", e.message, aside.display()),
+        }));
+    }
     drop(services);
 
     let dbs = backup::list(&state.paths)
@@ -1412,7 +1413,8 @@ async fn recover_database(state: State<'_, AppState>) -> Result<String, StartErr
         .map(|b| b.databases)
         .unwrap_or_default();
     for db in &dbs {
-        backup::restore(&state.paths, &name, db).map_err(fail)?;
+        backup::restore(&state.paths, &name, db)
+            .map_err(|e| fail(format!("{e}\nThe old data is in {}.", aside.display())))?;
     }
     Ok(format!(
         "MariaDB is running again with the backup from {label}. The old data is in {}.",
