@@ -213,6 +213,10 @@ fn repoint(paths: &Paths, dir: &Path, old_db: &str, new_db: &str, url: &str) -> 
 /// left alone. Returns true if the file was rewritten.
 pub fn follow_settings(dir: &Path, ours: &[String], new: &str, db_port: (u16, u16)) -> bool {
     let new = new.trim_end_matches('/');
+    // A .env can belong to Docker Compose or point at another server on the same port.
+    let our_db = dir.join("artisan").is_file()
+        && database(dir).is_some()
+        && uses_this_server(dir, db_port.0);
     let (old_port, new_port) = (db_port.0.to_string(), db_port.1.to_string());
     let path = dir.join(LARAVEL);
     let Ok(text) = fs::read_to_string(&path) else {
@@ -236,7 +240,7 @@ pub fn follow_settings(dir: &Path, ours: &[String], new: &str, db_port: (u16, u1
             if known && url != Some(new) {
                 changed = true;
                 format!("APP_URL={new}{end}")
-            } else if value("DB_PORT=") == Some(&old_port) && old_port != new_port {
+            } else if our_db && value("DB_PORT=") == Some(&old_port) && old_port != new_port {
                 changed = true;
                 format!("DB_PORT={new_port}{end}")
             } else {
@@ -244,7 +248,9 @@ pub fn follow_settings(dir: &Path, ours: &[String], new: &str, db_port: (u16, u1
             }
         })
         .collect();
-    changed && fs::write(&path, out).is_ok()
+    // .env holds APP_KEY and is rarely in git, so it is never left half written.
+    let tmp = dir.join(".env.zenlocal");
+    changed && fs::write(&tmp, out).is_ok() && fs::rename(&tmp, &path).is_ok()
 }
 
 fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
@@ -509,21 +515,24 @@ mod tests {
             fs::read_to_string(laravel.join(LARAVEL)).unwrap(),
             "APP_URL=http://shop.test\r\nDB_DATABASE=shop\r\n"
         );
-        fs::write(
-            laravel.join(LARAVEL),
-            "APP_URL=http://shop.test\nDB_PORT=3306\r\n",
-        )
-        .unwrap();
-        assert!(follow_settings(
-            &laravel,
-            &shop,
-            "http://shop.test/",
-            (3306, 3307)
-        ));
+        let env =
+            "APP_URL=http://shop.test\nDB_CONNECTION=mysql\nDB_DATABASE=shop\nDB_PORT=3306\r\n";
+        fs::write(laravel.join(LARAVEL), env).unwrap();
+        let port_changed = || follow_settings(&laravel, &shop, "http://shop.test/", (3306, 3307));
+        assert!(!port_changed(), "not a Laravel app without artisan");
+        fs::write(laravel.join("artisan"), "").unwrap();
+        assert!(port_changed());
         assert_eq!(
             fs::read_to_string(laravel.join(LARAVEL)).unwrap(),
-            "APP_URL=http://shop.test\nDB_PORT=3307\r\n"
+            env.replace("3306", "3307")
         );
+        assert!(!laravel.join(".env.zenlocal").exists());
+        fs::write(
+            laravel.join(LARAVEL),
+            env.replace("DB_PORT", "DB_HOST=mysql\nDB_PORT"),
+        )
+        .unwrap();
+        assert!(!port_changed(), "a Docker database");
         fs::write(laravel.join(LARAVEL), "DB_PORT=3310\n").unwrap();
         assert!(!follow_settings(
             &laravel,
