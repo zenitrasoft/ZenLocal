@@ -89,6 +89,8 @@ pub struct Services {
     running: HashMap<Service, Child>,
     crashed: HashSet<Service>,
     exit_codes: HashMap<Service, i32>,
+    /// What the running Apache serves from a web root subfolder.
+    web_roots: Vec<String>,
     mailpit: Option<Child>,
 }
 
@@ -108,6 +110,12 @@ impl Services {
             },
             None => false,
         }
+    }
+
+    pub fn serves_web_root(&self, project: &str) -> bool {
+        self.web_roots
+            .iter()
+            .any(|p| p.eq_ignore_ascii_case(project))
     }
 
     pub fn crashed(&self, svc: Service) -> bool {
@@ -170,6 +178,9 @@ impl Services {
         let site_cert = svc == Service::Apache || !self.is_running(Service::Apache);
         crate::config::prepare(paths, &settings, site_cert)
             .map_err(|e| StartError::new(svc, crate::io_text(e)))?;
+        if svc == Service::Apache {
+            self.web_roots = crate::config::web_root_projects(&settings.www(paths));
+        }
 
         let child = match svc {
             Service::Apache => start_apache(paths),
@@ -540,6 +551,15 @@ mod tests {
         };
         site("blog");
         site("my.shop");
+        // A cloned Laravel app, and an older app with a public folder for assets only.
+        site("legacy");
+        for name in ["laravel", "legacy"] {
+            let public = root.join("www").join(name).join("public");
+            fs::create_dir_all(&public).unwrap();
+            let php = format!("<?php echo '{name} public root=', $_SERVER['DOCUMENT_ROOT'];");
+            fs::write(public.join("index.php"), php).unwrap();
+        }
+        fs::write(root.join("www").join("laravel").join("artisan"), "").unwrap();
         // No port given, so this only works if php.ini sets mysqli.default_port.
         let dbcheck = root.join("www").join("dbcheck");
         fs::create_dir_all(&dbcheck).unwrap();
@@ -570,11 +590,17 @@ mod tests {
 
         services.start(Service::Mariadb, &paths, &settings).unwrap();
         services.start(Service::Apache, &paths, &settings).unwrap();
+        let web_roots = (
+            services.serves_web_root("Laravel"),
+            services.serves_web_root("legacy"),
+        );
 
         // Adminer has no auto-login, so reaching its login page is enough.
         let www = root.join("www").display().to_string().replace('\\', "/");
         let blog = format!("blog root={www}/blog");
         let shop = format!("my.shop root={www}/my.shop");
+        let laravel = format!("laravel public root={www}/laravel/public");
+        let legacy = format!("legacy root={www}/legacy");
         let pages = [
             ("localhost", "/", "Your server is running"),
             ("localhost", "/phpmyadmin/", "information_schema"),
@@ -590,6 +616,9 @@ mod tests {
             ("my.shop.test", "/", shop.as_str()),
             ("mailer.localhost", "/", "mail sent"),
             ("dbcheck.localhost", "/", "db port 3317"),
+            ("laravel.localhost", "/", laravel.as_str()),
+            ("laravel.test", "/", laravel.as_str()),
+            ("legacy.localhost", "/", legacy.as_str()),
         ];
         let responses: Vec<String> = pages
             .iter()
@@ -613,6 +642,7 @@ mod tests {
             );
         }
         assert_eq!(unread, Some(1), "Mailpit should have caught the mail");
+        assert_eq!(web_roots, (true, false));
         assert!(
             log.contains("Shutdown complete"),
             "MariaDB didn't shut down cleanly:\n{log}"

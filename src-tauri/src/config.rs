@@ -528,6 +528,14 @@ fn vars(paths: &Paths, settings: &Settings) -> Vec<(&'static str, String)> {
         ("{https_port}", settings.https_port.to_string()),
         ("{listen_https}", listen(settings.https_port)),
         (
+            "{web_roots}",
+            web_root_vhosts(&www, settings.http_port, false),
+        ),
+        (
+            "{web_roots_ssl}",
+            web_root_vhosts(&www, settings.https_port, true),
+        ),
+        (
             "{db_bind}",
             if ipv6_loopback() && binds_list(settings.mariadb_version.as_deref()) {
                 "127.0.0.1,::1"
@@ -558,6 +566,45 @@ fn vars(paths: &Paths, settings: &Settings) -> Vec<(&'static str, String)> {
     vars
 }
 
+/// Laravel, Symfony, CodeIgniter 4, Drupal and Craft keep their front controller in a
+/// subfolder and have no index file at the top. Such a project is served from that folder.
+pub fn web_root(project: &Path) -> Option<&'static str> {
+    if ["index.php", "index.html"]
+        .iter()
+        .any(|f| project.join(f).is_file())
+    {
+        return None;
+    }
+    ["public", "web", "public_html"]
+        .into_iter()
+        .find(|dir| project.join(dir).join("index.php").is_file())
+}
+
+/// The projects that get a vhost of their own for their web root.
+pub fn web_root_projects(www: &Path) -> Vec<String> {
+    crate::projects(www)
+        .into_iter()
+        .filter(|name| crate::hosts::valid(name) && web_root(&www.join(name)).is_some())
+        .collect()
+}
+
+/// These have to come before the *.localhost vhost, which would match first.
+fn web_root_vhosts(www: &Path, port: u16, ssl: bool) -> String {
+    let mut conf = String::new();
+    for name in web_root_projects(www) {
+        let dir = www.join(&name);
+        let Some(sub) = web_root(&dir) else {
+            continue;
+        };
+        conf.push_str(&format!(
+            "\n<VirtualHost *:{port}>\n    ServerName {name}.localhost\n    ServerAlias {name}.test\n    DocumentRoot \"{}/{sub}\"\n{}</VirtualHost>\n",
+            slash(&dir),
+            if ssl { "    SSLEngine on\n" } else { "" }
+        ));
+    }
+    conf
+}
+
 /// Each shared project gets its own port because other devices on the LAN can't resolve
 /// *.localhost. Only private address ranges are let in and the database tools are denied.
 /// Directory listings and dotfiles (.env, .git) are off as well, since untrusted networks
@@ -570,7 +617,10 @@ fn shared_projects(www: &Path, conf: &Path, settings: &Settings) -> String {
         if name.starts_with('.') || name.contains(['/', '\\']) || !dir.is_dir() {
             continue;
         }
-        let dir = slash(&dir);
+        let dir = match web_root(&dir) {
+            Some(sub) => slash(&dir.join(sub)),
+            None => slash(&dir),
+        };
         conf.push_str(&format!(
             r#"
 # {name}, shared with other devices on the network from the panel.
@@ -606,6 +656,38 @@ mod tests {
     fn timezone_is_an_iana_name() {
         let tz = timezone();
         assert!(tz == "UTC" || tz.contains('/'), "{tz}");
+    }
+
+    #[test]
+    fn framework_projects_are_served_from_their_web_root() {
+        let www = std::env::temp_dir().join("zenlocal-web-root-test");
+        let _ = fs::remove_dir_all(&www);
+        let project = |name: &str, files: &[&str]| {
+            for file in files {
+                let path = www.join(name).join(file);
+                fs::create_dir_all(path.parent().unwrap()).unwrap();
+                fs::write(path, "").unwrap();
+            }
+            www.join(name)
+        };
+        let laravel = project("laravel", &["artisan", "public/index.php"]);
+        let drupal = project("drupal", &["web/index.php", "composer.json"]);
+        let legacy = project("legacy", &["index.php", "public/index.php"]);
+        let assets = project("assets", &["index.html", "public/index.php"]);
+        let plain = project("plain", &["about.php"]);
+
+        assert_eq!(web_root(&laravel), Some("public"));
+        assert_eq!(web_root(&drupal), Some("web"));
+        assert_eq!(web_root(&legacy), None);
+        assert_eq!(web_root(&assets), None);
+        assert_eq!(web_root(&plain), None);
+        assert_eq!(web_root_projects(&www), ["drupal", "laravel"]);
+
+        let conf = web_root_vhosts(&www, 8443, true);
+        assert!(conf.contains("ServerName laravel.localhost"), "{conf}");
+        assert!(conf.contains(&format!("DocumentRoot \"{}/public\"", slash(&laravel))));
+        assert_eq!(conf.matches("SSLEngine on").count(), 2);
+        let _ = fs::remove_dir_all(&www);
     }
 
     #[test]
