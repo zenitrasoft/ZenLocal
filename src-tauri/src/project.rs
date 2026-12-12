@@ -11,9 +11,22 @@ const WORDPRESS: &str = "wp-config.php";
 const LARAVEL: &str = ".env";
 const MYBB: &str = "inc/config.php";
 
+/// Lines outside comments. Of a line that opens a /* comment only the part before it
+/// counts, which is enough for configs with one setting per line.
 fn live_lines(text: &str) -> impl Iterator<Item = &str> {
-    text.lines()
-        .filter(|l| !l.trim_start().starts_with("//") && !l.trim_start().starts_with('#'))
+    let mut in_block = false;
+    text.lines().filter_map(move |mut line| {
+        if in_block {
+            line = &line[line.find("*/")? + 2..];
+            in_block = false;
+        }
+        if let Some(start) = line.find("/*") {
+            in_block = !line[start..].contains("*/");
+            line = &line[..start];
+        }
+        let code = line.trim_start();
+        (!code.is_empty() && !code.starts_with("//") && !code.starts_with('#')).then_some(line)
+    })
 }
 
 fn quoted_after(text: &str, key: &str) -> Option<String> {
@@ -49,6 +62,54 @@ pub fn database(dir: &Path) -> Option<String> {
         None
     };
     db.filter(|db| backup::valid_name(db))
+}
+
+/// Whether the config uses this ZenLocal's MariaDB rather than another server or port.
+/// WordPress and MyBB connect through mysqli, which php.ini points at our port when the
+/// host names none. Laravel always passes DB_PORT, 3306 when .env leaves it out.
+pub fn uses_this_server(dir: &Path, db_port: u16) -> bool {
+    let read = |file: &str| fs::read_to_string(dir.join(file)).ok();
+    let (host, port) = if let Some(text) = read(WORDPRESS) {
+        let host = quoted_after(&text, "'DB_HOST'").unwrap_or_default();
+        let (host, port) = split_port(&host, db_port);
+        (host.to_string(), port)
+    } else if let Some(text) = read(LARAVEL) {
+        let host = env_value(&text, "DB_HOST").unwrap_or_else(|| "127.0.0.1".into());
+        let port = env_value(&text, "DB_PORT").and_then(|p| p.parse().ok());
+        (host, port.unwrap_or(3306))
+    } else if let Some(text) = read(MYBB) {
+        let host = quoted_after(&text, "['database']['hostname']").unwrap_or_default();
+        let (host, port) = split_port(&host, db_port);
+        (host.to_string(), port)
+    } else {
+        return false;
+    };
+    let local = ["", "localhost", "127.0.0.1", "::1"].contains(&host.to_lowercase().as_str());
+    local && port == db_port
+}
+
+/// "localhost:3307", "[::1]:3307", or a bare "::1", which has no port.
+fn split_port(host: &str, default: u16) -> (&str, u16) {
+    let port = |p: &str| p.parse().unwrap_or(default);
+    if let Some(rest) = host.strip_prefix('[') {
+        return match rest.split_once(']') {
+            Some((ip, tail)) => (ip, tail.strip_prefix(':').map_or(default, port)),
+            None => (host, default),
+        };
+    }
+    match host.split_once(':') {
+        Some((name, p)) if !p.contains(':') => (name, port(p)),
+        _ => (host, default),
+    }
+}
+
+/// The other projects whose config names `db`.
+pub fn database_users(www: &Path, db: &str, except: &str) -> Vec<String> {
+    crate::projects(www)
+        .into_iter()
+        .filter(|name| !name.eq_ignore_ascii_case(except))
+        .filter(|name| database(&www.join(name)).is_some_and(|d| d.eq_ignore_ascii_case(db)))
+        .collect()
 }
 
 /// Points the copied config at `new_db` and `url`. WordPress and MyBB also keep
@@ -337,6 +398,47 @@ mod tests {
         fs::create_dir_all(dir.join(file).parent().unwrap()).unwrap();
         fs::write(dir.join(file), text).unwrap();
         dir
+    }
+
+    #[test]
+    fn block_comments_are_skipped() {
+        let text = "/*\ndefine( 'DB_NAME', 'old' );\n*/\n/* x */ \ndefine( 'DB_NAME', 'blog' ); /* note\nstill */\n";
+        assert_eq!(quoted_after(text, "'DB_NAME'").as_deref(), Some("blog"));
+    }
+
+    #[test]
+    fn only_configs_for_this_server_count() {
+        let wp = |host: &str| {
+            let text =
+                format!("<?php\ndefine( 'DB_NAME', 'blog' );\ndefine( 'DB_HOST', '{host}' );\n");
+            uses_this_server(&dir_with("zenlocal-server-wp", WORDPRESS, &text), 3307)
+        };
+        assert!(wp("localhost") && wp("127.0.0.1:3307") && wp("[::1]:3307") && wp("::1"));
+        assert!(!wp("localhost:3306") && !wp("db.example.com") && !wp("192.168.1.5"));
+
+        let env =
+            |text: &str| uses_this_server(&dir_with("zenlocal-server-env", LARAVEL, text), 3306);
+        assert!(env("DB_CONNECTION=mysql\nDB_DATABASE=shop\n"));
+        assert!(env("DB_HOST=localhost\nDB_PORT=3306\n"));
+        assert!(
+            !env("DB_HOST=mysql\nDB_PORT=3306\n"),
+            "a Docker service name"
+        );
+        assert!(!env("DB_HOST=127.0.0.1\nDB_PORT=3307\n"));
+    }
+
+    #[test]
+    fn projects_sharing_a_database_are_found() {
+        let www = std::env::temp_dir().join("zenlocal-shared-db");
+        let _ = fs::remove_dir_all(&www);
+        for (name, db) in [("shop", "laravel"), ("shop2", "Laravel"), ("blog", "blog")] {
+            fs::create_dir_all(www.join(name)).unwrap();
+            let env = format!("DB_CONNECTION=mysql\nDB_DATABASE={db}\n");
+            fs::write(www.join(name).join(LARAVEL), env).unwrap();
+        }
+        assert_eq!(database_users(&www, "laravel", "shop"), ["shop2"]);
+        assert!(database_users(&www, "blog", "blog").is_empty());
+        let _ = fs::remove_dir_all(&www);
     }
 
     #[test]

@@ -1388,6 +1388,7 @@ restoreDialog.querySelector('form')!.addEventListener('submit', async (e) => {
 
 interface ProjectInfo {
   database: string | null;
+  database_users: string[];
   copy_name: string;
 }
 
@@ -1484,8 +1485,12 @@ $('#menu-remove').addEventListener('click', async () => {
   removing = { name, info };
   $('#remove-name').textContent = name;
   $('#remove-db-row').hidden = !info.database;
-  $<HTMLInputElement>('#remove-db').checked = true;
-  $('#remove-db-note').textContent = `${info.database}, backed up first`;
+  const removeDb = $<HTMLInputElement>('#remove-db');
+  removeDb.checked = false;
+  removeDb.disabled = info.database_users.length > 0;
+  $('#remove-db-note').textContent = removeDb.disabled
+    ? `${info.database}, also used by ${info.database_users.join(', ')}`
+    : `${info.database}, backed up first`;
   $('#remove-error').textContent = '';
   removeDialog.showModal();
 });

@@ -1056,7 +1056,10 @@ fn project_dir(state: &AppState, name: &str) -> Result<PathBuf, String> {
 
 #[derive(Serialize)]
 struct ProjectInfo {
+    /// None when the config names no MySQL database or uses another server.
     database: Option<String>,
+    /// Other projects whose config names the same database.
+    database_users: Vec<String>,
     copy_name: String,
 }
 
@@ -1071,8 +1074,14 @@ async fn project_info(name: String, state: State<'_, AppState>) -> Result<Projec
         copy_name = format!("{base}-copy-{n}");
         n += 1;
     }
+    let db_port = state.settings.lock().unwrap().db_port;
+    let database = project::database(&dir).filter(|_| project::uses_this_server(&dir, db_port));
     Ok(ProjectInfo {
-        database: project::database(&dir),
+        database_users: database
+            .as_deref()
+            .map(|db| project::database_users(&www, db, &name))
+            .unwrap_or_default(),
+        database,
         copy_name,
     })
 }
@@ -1103,7 +1112,18 @@ async fn remove_project(
 ) -> Result<(), String> {
     let dir = project_dir(&state, &name)?;
     let owner = window.hwnd().map_or(std::ptr::null_mut(), |h| h.0);
-    let db = project::database(&dir).filter(|_| with_database);
+    let db_port = state.settings.lock().unwrap().db_port;
+    let db = project::database(&dir)
+        .filter(|_| with_database && project::uses_this_server(&dir, db_port));
+    if let Some(db) = &db {
+        let users = project::database_users(&state.www(), db, &name);
+        if !users.is_empty() {
+            return Err(format!(
+                "{db} is also used by {}, so it can't be deleted with {name}.",
+                users.join(", ")
+            ));
+        }
+    }
     {
         let _busy = state.backup.lock().unwrap();
         if db.is_some() {
