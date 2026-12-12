@@ -37,7 +37,8 @@ function fail(msg) {
 
 function notes() {
   const file = join(root, 'CHANGELOG.md');
-  const text = existsSync(file) ? readFileSync(file, 'utf8') : '';
+  // A checkout with core.autocrlf has CRLF here.
+  const text = existsSync(file) ? readFileSync(file, 'utf8').replace(/\r\n/g, '\n') : '';
   const start = text.indexOf(`## ${version}\n`);
   if (start < 0) fail(`CHANGELOG.md has no "## ${version}" section.`);
   const body = text.slice(start).split('\n').slice(1);
