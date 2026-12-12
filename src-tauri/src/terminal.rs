@@ -1,0 +1,338 @@
+//! `php` and `composer` launchers in `<root>\bin` (C:\ZenLocal\bin). The folder
+//! is added to the user PATH once; switching PHP versions rewrites the
+//! launchers and leaves PATH alone.
+
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use windows_sys::Win32::Foundation::LPARAM;
+use windows_sys::Win32::System::Environment::ExpandEnvironmentStringsW;
+use windows_sys::Win32::System::Registry::{
+    RegCloseKey, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW, HKEY,
+    HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WRITE, REG_EXPAND_SZ, REG_SAM_FLAGS,
+    REG_SZ,
+};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    SendMessageTimeoutW, HWND_BROADCAST, SMTO_ABORTIFHUNG, WM_SETTINGCHANGE,
+};
+
+use crate::config::Paths;
+
+const USER_ENV: &str = "Environment";
+const SYSTEM_ENV: &str = r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment";
+
+pub fn bin(paths: &Paths) -> PathBuf {
+    paths.root.join("bin")
+}
+
+pub fn write(paths: &Paths) -> io::Result<()> {
+    let dir = bin(paths);
+    fs::create_dir_all(&dir)?;
+    let php = paths.php().join("php.exe");
+    let conf = paths.conf();
+    let scan = paths.conf().join("php.d");
+    let composer = paths.stack.join("composer").join("composer.phar");
+    let openssl = paths.openssl_conf();
+
+    // PHPRC rather than -c, because child PHP processes (artisan serve/test,
+    // composer scripts) inherit the environment but not -c and would run
+    // without php.ini. An OPENSSL_CONF the user has set takes precedence.
+    let cmd = |args: &str| {
+        format!(
+            "@setlocal\r\n@set \"PHPRC={}\"\r\n@set \"PHP_INI_SCAN_DIR={}\"\r\n@if not defined OPENSSL_CONF set \"OPENSSL_CONF={}\"\r\n@\"{}\" {args}%*\r\n",
+            for_cmd(&conf),
+            for_cmd(&scan),
+            for_cmd(&openssl),
+            for_cmd(&php),
+        )
+    };
+    fs::write(dir.join("php.cmd"), cmd(""))?;
+    fs::write(
+        dir.join("composer.cmd"),
+        cmd(&format!("\"{}\" ", for_cmd(&composer))),
+    )?;
+
+    let sh = |args: &str| {
+        format!(
+            "#!/bin/sh\nPHPRC='{}' PHP_INI_SCAN_DIR='{}' OPENSSL_CONF=\"${{OPENSSL_CONF:-{}}}\" exec '{}' {args}\"$@\"\n",
+            for_sh(&conf),
+            for_sh(&scan),
+            for_sh(&openssl),
+            for_sh(&php),
+        )
+    };
+    fs::write(dir.join("php"), sh(""))?;
+    fs::write(
+        dir.join("composer"),
+        sh(&format!("'{}' ", for_sh(&composer))),
+    )?;
+    Ok(())
+}
+
+// cmd reads .cmd files in the console code page, not UTF-8, so a profile path
+// with non-ASCII characters (C:\Users\Şükrü) breaks. Paths under %LOCALAPPDATA%,
+// where ZenLocal is installed, are written using the variable instead.
+fn for_cmd(path: &Path) -> String {
+    let path = path.display().to_string();
+    if let Ok(local) = std::env::var("LOCALAPPDATA") {
+        let local = local.trim_end_matches('\\');
+        if path.len() > local.len()
+            && path.is_char_boundary(local.len())
+            && path[..local.len()].eq_ignore_ascii_case(local)
+        {
+            return format!("%LOCALAPPDATA%{}", &path[local.len()..]);
+        }
+    }
+    path
+}
+
+fn for_sh(path: &Path) -> String {
+    path.display().to_string().replace('\\', "/")
+}
+
+pub fn in_path(paths: &Paths) -> bool {
+    has(&bin(paths))
+}
+
+pub fn has(dir: &Path) -> bool {
+    user_path().is_some_and(|(path, _)| entries(&path).any(|e| same(e, dir)))
+}
+
+pub fn add_to_path(paths: &Paths) -> Result<(), String> {
+    add(&bin(paths))
+}
+
+pub fn remove_from_path(paths: &Paths) -> Result<(), String> {
+    remove(&bin(paths))
+}
+
+/// Appends to the user PATH, so entries already there keep precedence.
+pub fn add(bin: &Path) -> Result<(), String> {
+    let key =
+        Key::open(HKEY_CURRENT_USER, USER_ENV, KEY_READ | KEY_WRITE).ok_or_else(cant_change)?;
+    let (path, kind) = key.get("Path").unwrap_or((String::new(), REG_EXPAND_SZ));
+    if entries(&path).any(|e| same(e, bin)) {
+        return Ok(());
+    }
+    let path = path.trim_end_matches(';');
+    let path = if path.is_empty() {
+        bin.display().to_string()
+    } else {
+        format!("{path};{}", bin.display())
+    };
+    key.set("Path", &path, kind)?;
+    tell_windows();
+    Ok(())
+}
+
+pub fn remove(bin: &Path) -> Result<(), String> {
+    let key =
+        Key::open(HKEY_CURRENT_USER, USER_ENV, KEY_READ | KEY_WRITE).ok_or_else(cant_change)?;
+    let Some((path, kind)) = key.get("Path") else {
+        return Ok(());
+    };
+    if !entries(&path).any(|e| same(e, bin)) {
+        return Ok(());
+    }
+    // Split by hand rather than with entries(), so the rest of PATH, empty
+    // entries included, stays exactly as it was.
+    let kept: Vec<&str> = path.split(';').filter(|e| !same(e.trim(), bin)).collect();
+    key.set("Path", &kept.join(";"), kind)?;
+    tell_windows();
+    Ok(())
+}
+
+const NODE_CA: &str = "NODE_EXTRA_CA_CERTS";
+
+/// Node ignores the Windows certificate store, so it learns about the local CA
+/// through NODE_EXTRA_CA_CERTS. If the variable already points somewhere else,
+/// it belongs to the user and is left alone.
+pub fn trust_in_node(ca: &Path, on: bool) {
+    let Some(key) = Key::open(HKEY_CURRENT_USER, USER_ENV, KEY_READ | KEY_WRITE) else {
+        return;
+    };
+    let ours = key.get(NODE_CA).is_some_and(|(v, _)| same(&v, ca));
+    let changed = match (on, key.get(NODE_CA).is_some()) {
+        (true, false) => key.set(NODE_CA, &ca.display().to_string(), REG_SZ).is_ok(),
+        (false, true) if ours => {
+            let name = wide(NODE_CA);
+            unsafe { RegDeleteValueW(key.0, name.as_ptr()) == 0 }
+        }
+        _ => false,
+    };
+    if changed {
+        tell_windows();
+    }
+}
+
+/// Finds a php that comes earlier in PATH than `bin`, such as XAMPP's. The
+/// system PATH is searched before the user PATH, so a system entry wins even
+/// when `bin` is present.
+pub fn shadowed_by(paths: &Paths) -> Option<String> {
+    first_before(&bin(paths), &["php.exe", "php.bat", "php.cmd"])
+}
+
+pub fn node_shadowed_by(ours: &Path) -> Option<String> {
+    first_before(ours, &["node.exe"])
+}
+
+fn first_before(bin: &Path, files: &[&str]) -> Option<String> {
+    let system = Key::open(HKEY_LOCAL_MACHINE, SYSTEM_ENV, KEY_READ)
+        .and_then(|k| k.get("Path"))
+        .map(|(p, _)| p)
+        .unwrap_or_default();
+    let user = user_path().map(|(p, _)| p).unwrap_or_default();
+    for entry in entries(&system).chain(entries(&user)) {
+        if same(entry, bin) {
+            return None;
+        }
+        let dir = PathBuf::from(expand(entry));
+        if files.iter().any(|f| dir.join(f).is_file()) {
+            return Some(dir.display().to_string());
+        }
+    }
+    None
+}
+
+fn user_path() -> Option<(String, u32)> {
+    Key::open(HKEY_CURRENT_USER, USER_ENV, KEY_READ)?.get("Path")
+}
+
+fn entries(path: &str) -> impl Iterator<Item = &str> {
+    path.split(';').map(str::trim).filter(|e| !e.is_empty())
+}
+
+fn same(entry: &str, dir: &Path) -> bool {
+    let dir = dir.display().to_string();
+    entry.trim_end_matches('\\').to_lowercase() == dir.trim_end_matches('\\').to_lowercase()
+}
+
+fn cant_change() -> String {
+    "Couldn't change your PATH.".into()
+}
+
+fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain([0]).collect()
+}
+
+fn expand(s: &str) -> String {
+    let src = wide(s);
+    let mut buf = vec![0u16; 1024];
+    loop {
+        let n =
+            unsafe { ExpandEnvironmentStringsW(src.as_ptr(), buf.as_mut_ptr(), buf.len() as u32) };
+        if n == 0 {
+            return s.to_string();
+        }
+        if n as usize <= buf.len() {
+            return String::from_utf16_lossy(&buf[..n as usize - 1]);
+        }
+        buf.resize(n as usize, 0);
+    }
+}
+
+// Explorer reloads the environment, so terminals started afterwards get the
+// new PATH. Terminals that are already open keep the old one.
+fn tell_windows() {
+    let env = wide("Environment");
+    let mut result = 0;
+    unsafe {
+        SendMessageTimeoutW(
+            HWND_BROADCAST,
+            WM_SETTINGCHANGE,
+            0,
+            env.as_ptr() as LPARAM,
+            SMTO_ABORTIFHUNG,
+            3000,
+            &mut result,
+        );
+    }
+}
+
+struct Key(HKEY);
+
+impl Key {
+    fn open(root: HKEY, sub: &str, access: REG_SAM_FLAGS) -> Option<Key> {
+        let sub = wide(sub);
+        let mut key: HKEY = std::ptr::null_mut();
+        let err = unsafe { RegOpenKeyExW(root, sub.as_ptr(), 0, access, &mut key) };
+        (err == 0).then_some(Key(key))
+    }
+
+    /// Returns the raw value, with any %VARS% left unexpanded, and its REG_*
+    /// type.
+    fn get(&self, name: &str) -> Option<(String, u32)> {
+        let name = wide(name);
+        let (mut kind, mut size) = (0u32, 0u32);
+        let err = unsafe {
+            RegQueryValueExW(
+                self.0,
+                name.as_ptr(),
+                std::ptr::null(),
+                &mut kind,
+                std::ptr::null_mut(),
+                &mut size,
+            )
+        };
+        if err != 0 {
+            return None;
+        }
+        let mut buf = vec![0u16; size as usize / 2 + 1];
+        let err = unsafe {
+            RegQueryValueExW(
+                self.0,
+                name.as_ptr(),
+                std::ptr::null(),
+                &mut kind,
+                buf.as_mut_ptr() as *mut u8,
+                &mut size,
+            )
+        };
+        if err != 0 {
+            return None;
+        }
+        let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+        Some((String::from_utf16_lossy(&buf[..len]), kind))
+    }
+
+    fn set(&self, name: &str, value: &str, kind: u32) -> Result<(), String> {
+        let name = wide(name);
+        let data = wide(value);
+        let err = unsafe {
+            RegSetValueExW(
+                self.0,
+                name.as_ptr(),
+                0,
+                kind,
+                data.as_ptr() as *const u8,
+                (data.len() * 2) as u32,
+            )
+        };
+        if err == 0 {
+            Ok(())
+        } else {
+            Err(cant_change())
+        }
+    }
+}
+
+impl Drop for Key {
+    fn drop(&mut self) {
+        unsafe { RegCloseKey(self.0) };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn same_ignores_case_and_trailing_slash() {
+        let bin = Path::new(r"C:\ZenLocal\bin");
+        assert!(same(r"c:\zenlocal\BIN\", bin));
+        assert!(!same(r"C:\ZenLocal\bin2", bin));
+        let found: Vec<_> = entries(r"C:\a;;  C:\ZenLocal\bin ;").collect();
+        assert_eq!(found, [r"C:\a", r"C:\ZenLocal\bin"]);
+    }
+}

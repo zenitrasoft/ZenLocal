@@ -1,0 +1,48 @@
+{
+  "apache": {
+    "version": "2.4.72",
+    "url": "https://www.apachelounge.com/download/VS18/binaries/httpd-2.4.72-261209-Win64-VS18.zip",
+    "sha256": "12940ba85884332b3cbf6c0e3b03dd74819087df6bc42032b4105b7d847c61a2",
+    "strip": "Apache24"
+  },
+  "php": {
+    "version": "8.5.13",
+    "url": "https://downloads.php.net/~windows/releases/php-8.5.13-Win32-vs17-x64.zip",
+    "sha256": "792fe1553895ee98f9bc3c9d50c539910f7d0066676a6523207ca91429d4d475"
+  },
+  "mariadb": {
+    "version": "12.3.4",
+    "url": "https://downloads.mariadb.org/rest-api/mariadb/12.3.4/mariadb-12.3.4-winx64.zip",
+    "sha256": "178020ae8ff7d0caf77b5a3ad7e33e574e13001352d31b02503f97224e4b1f77",
+    "strip": "mariadb-12.3.4-winx64"
+  },
+  "phpmyadmin": {
+    "version": "5.2.3",
+    "url": "https://files.phpmyadmin.net/phpMyAdmin/5.2.3/phpMyAdmin-5.2.3-all-languages.zip",
+    "sha256": "2d2e13c735366d318425c78e4ee2cc8fc648d77faba3ddea2cd516e43885733f",
+    "strip": "phpMyAdmin-5.2.3-all-languages"
+  },
+  "adminer": {
+    "version": "6.3.2",
+    "url": "https://github.com/vrana/adminer/releases/download/v6.3.2/adminer-6.3.2-mysql.php",
+    "sha256": "2d9bd340d7a347d9de54a81646c0d192467a48f7ef04402382465f391097a2a3",
+    "file": "adminer.php"
+  },
+  "cacert": {
+    "version": "2026-12-03",
+    "url": "https://curl.se/ca/cacert-2026-12-03.pem",
+    "sha256": "e356a5219f234da64b8589947e3a6f1ed9fc0906358c8d354d804bf3c0ff2f12",
+    "file": "cacert.pem"
+  },
+  "mailpit": {
+    "version": "1.34.1",
+    "url": "https://github.com/axllent/mailpit/releases/download/v1.34.1/mailpit-windows-amd64.zip",
+    "sha256": "6a562cb4d37d5806fa024e0614de7513e0b132934d47bd9b249bed1ff31eced3"
+  },
+  "composer": {
+    "version": "2.11.4",
+    "url": "https://getcomposer.org/download/2.11.4/composer.phar",
+    "sha256": "564e8ef1c09f08d3e3244b652e61379ee5153a8ea014debce0490ac9f81ec8de",
+    "file": "composer.phar"
+  }
+}

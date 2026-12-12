@@ -1,0 +1,425 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>ZenLocal</title>
+    <link rel="stylesheet" href="/src/style.css" />
+    <script type="module" src="/src/main.ts"></script>
+  </head>
+  <body>
+    <!--
+      Icons from Lucide 1.91.0 (https://lucide.dev). check, chevron-right, database, external-link,
+      moon, plus, power and smartphone come from Feather (https://feathericons.com).
+
+      ISC License
+
+      Copyright (c) 2026 Lucide Icons and Contributors
+
+      Permission to use, copy, modify, and/or distribute this software for any
+      purpose with or without fee is hereby granted, provided that the above
+      copyright notice and this permission notice appear in all copies.
+
+      THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+      WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+      MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+      ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+      WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+      ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+      OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+
+      Feather: The MIT License (MIT)
+
+      Copyright (c) 2013-present Cole Bemis
+
+      Permission is hereby granted, free of charge, to any person obtaining a copy
+      of this software and associated documentation files (the "Software"), to deal
+      in the Software without restriction, including without limitation the rights
+      to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+      copies of the Software, and to permit persons to whom the Software is
+      furnished to do so, subject to the following conditions:
+
+      The above copyright notice and this permission notice shall be included in all
+      copies or substantial portions of the Software.
+
+      THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+      IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+      FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+      AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+      LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+      OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+      SOFTWARE.
+    -->
+    <svg class="sprite" aria-hidden="true">
+      <symbol id="i-gear" viewBox="0 0 24 24"><path d="M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915"/><circle cx="12" cy="12" r="3"/></symbol>
+      <symbol id="i-power" viewBox="0 0 24 24"><path d="M12 2v10"/><path d="M18.4 6.6a9 9 0 1 1-12.77.04"/></symbol>
+      <symbol id="i-restart" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/></symbol>
+      <symbol id="i-log" viewBox="0 0 24 24"><path d="M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z"/><path d="M14 2v5a1 1 0 0 0 1 1h5"/><path d="M10 9H8"/><path d="M16 13H8"/><path d="M16 17H8"/></symbol>
+      <symbol id="i-folder" viewBox="0 0 24 24"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></symbol>
+      <symbol id="i-phone" viewBox="0 0 24 24"><rect x="6" y="2" width="12" height="20" rx="2" ry="2"/><path d="M12 18h.01"/></symbol>
+      <symbol id="i-plus" viewBox="0 0 24 24"><path d="M5 12h14"/><path d="M12 5v14"/></symbol>
+      <symbol id="i-more" viewBox="0 0 24 24"><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/></symbol>
+      <symbol id="i-external" viewBox="0 0 24 24"><path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></symbol>
+      <symbol id="i-web" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"/><path d="M2 12h20"/></symbol>
+      <symbol id="i-db" viewBox="0 0 24 24"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14a9 3 0 0 0 18 0V5"/><path d="M3 12a9 3 0 0 0 18 0"/></symbol>
+      <symbol id="i-history" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l4 2"/></symbol>
+      <symbol id="i-chevron" viewBox="0 0 24 24"><path d="m9 18 6-6-6-6"/></symbol>
+      <symbol id="i-check" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></symbol>
+      <symbol id="i-sliders" viewBox="0 0 24 24"><path d="M14 17H5"/><path d="M19 7h-9"/><circle cx="17" cy="17" r="3"/><circle cx="7" cy="7" r="3"/></symbol>
+      <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/></symbol>
+      <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20.985 12.486a9 9 0 1 1-9.473-9.472c.405-.022.617.46.402.803a6 6 0 0 0 8.268 8.268c.344-.215.825-.004.803.401"/></symbol>
+    </svg>
+
+    <header class="titlebar" data-tauri-drag-region>
+      <div class="brand" data-tauri-drag-region>
+        <img class="logo" src="./src/logo.png" alt="" data-tauri-drag-region />
+        <span data-tauri-drag-region>ZenLocal</span>
+      </div>
+      <div class="window-buttons">
+        <button id="theme" class="tb-btn icon"><svg><use href="#i-moon" /></svg></button>
+        <button id="open-settings" class="tb-btn icon" title="Settings"><svg><use href="#i-gear" /></svg></button>
+        <span class="tb-sep"></span>
+        <button class="tb-btn" data-window="minimize" title="Minimize"><svg viewBox="0 0 10 10"><path d="M0 5h10" /></svg></button>
+        <button class="tb-btn" data-window="maximize" title="Maximize"><svg viewBox="0 0 10 10"><rect x="0.5" y="0.5" width="9" height="9" /></svg></button>
+        <button class="tb-btn close" data-window="close" title="Close to the tray"><svg viewBox="0 0 10 10"><path d="M0 0l10 10M10 0L0 10" /></svg></button>
+      </div>
+    </header>
+
+    <main>
+      <div id="banner" class="banner" hidden>
+        <p id="banner-text"></p>
+        <div id="banner-actions"></div>
+      </div>
+
+      <div class="top">
+        <section id="hero" class="hero">
+          <button id="main" class="power"><svg><use href="#i-power" /></svg></button>
+          <div class="hero-body">
+            <h1 id="headline"></h1>
+            <p id="subline"></p>
+            <div id="progress" class="progress" hidden><span></span></div>
+            <div class="hero-links">
+              <button class="hero-link" data-open="site">Open localhost <svg><use href="#i-external" /></svg></button>
+              <button class="hero-link" id="open-mail" title="Mail your projects send is caught here, nothing leaves this computer" hidden>Inbox <span id="mail-count" class="mail-count"></span></button>
+            </div>
+          </div>
+        </section>
+
+        <section class="service card" data-name="apache">
+          <div class="svc-top">
+            <span class="svc-icon"><svg><use href="#i-web" /></svg></span>
+            <div class="svc-title">
+              <strong>Apache</strong>
+              <span><span data-version="apache"></span> · <button class="version-link" data-versions="php" title="PHP versions">PHP&nbsp;<span data-version="php"></span><svg><use href="#i-chevron" /></svg></button></span>
+            </div>
+            <label class="switch" title="Start or stop Apache"><input type="checkbox" data-toggle /><span></span></label>
+          </div>
+          <div class="svc-bottom">
+            <span class="state"><i class="dot"></i><span data-state></span></span>
+            <button class="icon-btn" id="open-php" title="PHP settings"><svg><use href="#i-sliders" /></svg></button>
+            <button class="icon-btn" data-restart title="Restart Apache"><svg><use href="#i-restart" /></svg></button>
+            <button class="icon-btn" data-log title="Apache log"><svg><use href="#i-log" /></svg></button>
+          </div>
+        </section>
+
+        <section class="service card" data-name="mariadb">
+          <div class="svc-top">
+            <span class="svc-icon"><svg><use href="#i-db" /></svg></span>
+            <div class="svc-title">
+              <strong>MariaDB</strong>
+              <span><button class="version-link" data-versions="mariadb" title="MariaDB versions"><span data-version="mariadb"></span><svg><use href="#i-chevron" /></svg></button></span>
+            </div>
+            <label class="switch" title="Start or stop MariaDB"><input type="checkbox" data-toggle /><span></span></label>
+          </div>
+          <div class="svc-bottom">
+            <span class="state"><i class="dot"></i><span data-state></span></span>
+            <button class="icon-btn" data-restart title="Restart MariaDB"><svg><use href="#i-restart" /></svg></button>
+            <button class="icon-btn" data-log title="MariaDB log"><svg><use href="#i-log" /></svg></button>
+          </div>
+        </section>
+      </div>
+
+      <div class="bottom">
+        <section class="card projects">
+          <div class="card-head">
+            <div>
+              <h2>Projects <span id="project-count" class="count"></span></h2>
+              <p id="www" class="mono"></p>
+            </div>
+            <button class="icon-btn" data-open="www" title="Open the projects folder"><svg><use href="#i-folder" /></svg></button>
+          </div>
+          <div id="projects" class="project-grid"></div>
+          <p id="projects-hint" class="projects-hint" hidden><svg><use href="#i-folder" /></svg>Every folder in the projects folder shows up here with its own address.</p>
+        </section>
+
+        <section class="card database">
+          <div class="card-head">
+            <div>
+              <h2>Database</h2>
+              <p>Click a value to copy it</p>
+            </div>
+          </div>
+          <dl class="creds">
+            <div><dt>Host</dt><dd><button class="copy mono" id="db-host"></button></dd></div>
+            <div><dt>User</dt><dd><button class="copy mono">root</button></dd></div>
+            <div><dt>Password</dt><dd><span class="mono muted">none</span></dd></div>
+          </dl>
+          <div class="tools">
+            <button data-open="phpmyadmin"><svg><use href="#i-db" /></svg><span>phpMyAdmin<small>Full manager</small></span></button>
+            <button data-open="adminer"><svg><use href="#i-db" /></svg><span>Adminer<small>Light and quick</small></span></button>
+          </div>
+          <button id="open-backups" class="backup-row">
+            <span class="backup-icon"><svg><use href="#i-history" /></svg></span>
+            <span class="grow">
+              <strong>Backups</strong>
+              <span id="last-backup"></span>
+            </span>
+            <svg class="chevron"><use href="#i-chevron" /></svg>
+            <span id="backup-error" class="bubble" role="tooltip"></span>
+          </button>
+        </section>
+      </div>
+    </main>
+
+    <footer class="statusbar">
+      <span id="sb-state" class="sb-item"><i class="dot"></i><span></span></span>
+      <button class="sb-item" data-open="root" title="Open the data folder"><svg><use href="#i-folder" /></svg><span id="sb-root"></span></button>
+      <span class="grow"></span>
+      <button id="sb-version" class="sb-item" data-open="releases" title="What's new"></button>
+    </footer>
+
+    <dialog id="settings">
+      <form method="dialog">
+        <h3>Settings</h3>
+
+        <h4>Startup</h4>
+        <label class="check"><input id="run-at-login" type="checkbox" /> Start ZenLocal when Windows starts</label>
+        <label class="check"><input id="start-servers" type="checkbox" /> Start the servers when ZenLocal opens</label>
+        <p class="hint">Closing the window keeps servers running; quit from the tray icon.</p>
+
+        <h4>Projects folder</h4>
+        <div class="folder">
+          <span id="www-path" class="mono grow"></span>
+          <button type="button" id="reset-www">Use default</button>
+          <button type="button" id="pick-www">Change</button>
+        </div>
+        <label class="check"><input type="checkbox" id="test-domains" /> Use .test addresses</label>
+        <p class="hint">Also reachable from PHP and other tools. Windows asks for permission.</p>
+        <label class="check"><input type="checkbox" id="https" /> Open projects over HTTPS</label>
+        <p class="hint">ZenLocal makes the certificate. Windows asks once to trust it.</p>
+        <div class="checks">
+          <span>In terminals</span>
+          <label class="check"><input type="checkbox" id="php-in-path" /> php and composer</label>
+          <label class="check"><input type="checkbox" id="node-in-path" /> node and npm</label>
+        </div>
+        <p class="hint" id="terminal-hint"></p>
+
+        <div class="ports">
+          <span>Ports</span>
+          <label>Apache <input id="http-port" type="number" min="1" max="65535" required /></label>
+          <label>HTTPS <input id="https-port" type="number" min="1" max="65535" required /></label>
+          <label>MariaDB <input id="db-port-input" type="number" min="1" max="65535" required /></label>
+        </div>
+        <p id="settings-error" class="error"></p>
+        <div class="footer">
+          <button type="button" data-open="root">Open data folder</button>
+          <button type="button" data-open="conf">Open config folder</button>
+          <span class="grow"></span>
+          <button type="button" data-close>Cancel</button>
+          <button id="save-settings" class="primary" value="save">Save</button>
+        </div>
+      </form>
+    </dialog>
+
+    <dialog id="php" class="wide">
+      <form method="dialog">
+        <h3>PHP settings</h3>
+        <div class="limits">
+          <label>Largest upload <select id="php-upload"></select></label>
+          <label>Memory per page <select id="php-memory"></select></label>
+          <label>Time per page <select id="php-time"></select></label>
+        </div>
+        <label class="check"><input type="checkbox" id="php-errors" /> Show PHP errors on the page</label>
+        <label class="check"><input type="checkbox" id="php-xdebug" /> Xdebug for step debugging <small>Your editor listens on port 9003. Pages run a little slower while it's on.</small></label>
+
+        <h4>Extensions</h4>
+        <div id="php-extensions" class="extensions"></div>
+        <p class="hint">Saving restarts Apache so PHP picks up the changes.</p>
+        <p id="php-error" class="error"></p>
+        <div class="footer">
+          <button type="button" data-open="php.d" title="Files here are read after ZenLocal's own php.ini">Add your own lines</button>
+          <span class="grow"></span>
+          <button type="button" data-close>Cancel</button>
+          <button id="save-php" class="primary" value="save">Save</button>
+        </div>
+      </form>
+    </dialog>
+
+    <dialog id="versions" class="wide">
+      <form method="dialog">
+        <h3 id="versions-title"></h3>
+        <p id="versions-hint" class="hint"></p>
+        <div id="version-list" class="list"></div>
+        <p id="versions-error" class="error"></p>
+        <div class="footer">
+          <span class="grow"></span>
+          <button type="button" data-close>Close</button>
+        </div>
+      </form>
+    </dialog>
+
+    <dialog id="new-project">
+      <form method="dialog">
+        <h3>New project</h3>
+        <div class="starters">
+          <label class="starter"><input type="radio" name="starter" value="blank" checked /><b>Blank</b><small>Just an index.php</small></label>
+          <label class="starter"><input type="radio" name="starter" value="wordpress" /><b>WordPress</b><small>Website or blog</small></label>
+          <label class="starter"><input type="radio" name="starter" value="laravel" /><b>Laravel</b><small>PHP framework</small></label>
+          <label class="starter"><input type="radio" name="starter" value="mybb" /><b>MyBB</b><small>Forum</small></label>
+        </div>
+        <label>Folder name <input id="project-name" placeholder="my-site" autocomplete="off" spellcheck="false" /></label>
+        <p class="hint" id="project-hint"></p>
+        <p id="project-error" class="error"></p>
+        <div class="footer">
+          <span class="grow"></span>
+          <button type="button" data-close>Cancel</button>
+          <button id="create-project" class="primary" value="create">Create</button>
+        </div>
+      </form>
+    </dialog>
+
+    <dialog id="inbox">
+      <form method="dialog">
+        <h3>Inbox</h3>
+        <p class="hint">Mail your projects send ends up here. Nothing leaves this computer.</p>
+        <div class="inbox">
+          <div id="mail-list" class="mail-list"></div>
+          <div class="mail-view">
+            <div id="mail-head" class="mail-head"></div>
+            <iframe id="mail-frame" sandbox="allow-same-origin" title="Message"></iframe>
+            <p id="mail-empty" class="mail-empty"></p>
+          </div>
+        </div>
+        <p id="inbox-error" class="error"></p>
+        <div class="footer">
+          <button type="button" data-open="mail">Open in Mailpit</button>
+          <span class="grow"></span>
+          <button type="button" id="mail-delete">Delete all</button>
+          <button type="button" data-close>Close</button>
+        </div>
+      </form>
+    </dialog>
+
+    <dialog id="share">
+      <form method="dialog">
+        <h3>Open <span id="share-name"></span> on your phone</h3>
+        <div id="share-body" class="share-body">
+          <img id="share-qr" width="168" height="168" alt="QR code of the address" />
+          <div>
+            <p>Scan the code with the phone's camera, or type the address:</p>
+            <p><button type="button" class="copy mono" id="share-url" title="Click to copy"></button></p>
+            <p class="hint">Works on any phone, tablet or computer on the same Wi-Fi or network. If Windows asks, allow Apache on private networks.</p>
+          </div>
+        </div>
+        <p id="share-note" class="hint"></p>
+        <p id="share-error" class="error"></p>
+        <div class="footer">
+          <button type="button" id="share-stop">Stop sharing</button>
+          <span class="grow"></span>
+          <button type="button" data-close>Close</button>
+        </div>
+      </form>
+    </dialog>
+
+    <dialog id="backups">
+      <form method="dialog">
+        <h3>Backups</h3>
+        <p class="hint">Every database is backed up once a day while MariaDB runs. The last 10 backups are kept.</p>
+        <div id="backup-list" class="list"></div>
+        <p id="backups-error" class="error"></p>
+        <div class="footer">
+          <button type="button" data-open="backups">Open folder</button>
+          <button type="button" id="import-sql">Import .sql file</button>
+          <span class="grow"></span>
+          <button type="button" data-close>Close</button>
+          <button type="button" id="back-up-now" class="primary">Back up now</button>
+        </div>
+      </form>
+    </dialog>
+
+    <div id="project-menu" class="menu" hidden>
+      <button type="button" id="menu-copy">Copy...</button>
+      <button type="button" id="menu-remove" class="danger">Remove...</button>
+    </div>
+
+    <dialog id="copy-project">
+      <form method="dialog">
+        <h3>Copy <span id="copy-from"></span></h3>
+        <label>New folder name <input id="copy-name" autocomplete="off" spellcheck="false" /></label>
+        <p id="copy-hint" class="hint"></p>
+        <p id="copy-error" class="error"></p>
+        <div class="footer">
+          <span class="grow"></span>
+          <button type="button" data-close>Cancel</button>
+          <button class="primary" value="copy">Copy</button>
+        </div>
+      </form>
+    </dialog>
+
+    <dialog id="remove-project">
+      <form method="dialog">
+        <h3>Remove <span id="remove-name"></span>?</h3>
+        <p class="hint">The folder goes to the Recycle Bin, you can get it back from there.</p>
+        <label class="check" id="remove-db-row"><input type="checkbox" id="remove-db" checked /> Delete its database too <small id="remove-db-note"></small></label>
+        <p id="remove-error" class="error"></p>
+        <div class="footer">
+          <span class="grow"></span>
+          <button type="button" data-close>Cancel</button>
+          <button class="primary danger" value="remove">Remove</button>
+        </div>
+      </form>
+    </dialog>
+
+    <dialog id="import">
+      <form method="dialog">
+        <h3>Import <span id="import-file"></span></h3>
+        <label>Into database <input id="import-db" list="import-dbs" autocomplete="off" spellcheck="false" /></label>
+        <datalist id="import-dbs"></datalist>
+        <p class="hint">A new name creates the database. Everything is backed up first, the file can replace tables.</p>
+        <p id="import-error" class="error"></p>
+        <div class="footer">
+          <span class="grow"></span>
+          <button type="button" data-close>Cancel</button>
+          <button class="primary" value="import">Import</button>
+        </div>
+      </form>
+    </dialog>
+
+    <dialog id="restore">
+      <form method="dialog">
+        <h3>Restore from <span id="restore-date"></span></h3>
+        <label>Database <select id="restore-db"></select></label>
+        <p class="hint">The database is replaced with the copy from this backup. What's in it now is backed up first.</p>
+        <p id="restore-error" class="error"></p>
+        <div class="footer">
+          <span class="grow"></span>
+          <button type="button" data-close>Cancel</button>
+          <button id="restore-go" class="primary" value="restore">Restore</button>
+        </div>
+      </form>
+    </dialog>
+
+    <dialog id="recover">
+      <form method="dialog">
+        <h3>Start MariaDB from a backup</h3>
+        <p>MariaDB gets a fresh data folder and every database comes back from the backup of <strong id="recover-date"></strong>.</p>
+        <p class="hint">Changes made after that backup are not in it. The current data folder is kept, renamed, next to the new one.</p>
+        <p id="recover-error" class="error"></p>
+        <div class="footer">
+          <span class="grow"></span>
+          <button type="button" data-close>Cancel</button>
+          <button id="recover-go" class="primary" value="recover">Restore backup</button>
+        </div>
+      </form>
+    </dialog>
+  </body>
+</html>

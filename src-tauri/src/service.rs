@@ -1,0 +1,569 @@
+use std::collections::{HashMap, HashSet};
+use std::fs::{self, File};
+use std::io::{Read, Seek, SeekFrom};
+use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::os::windows::process::CommandExt;
+use std::path::Path;
+use std::process::{Child, Command, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use serde::Serialize;
+
+use crate::config::{Paths, Settings};
+
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Service {
+    Apache,
+    Mariadb,
+}
+
+impl Service {
+    pub fn parse(name: &str) -> Result<Service, String> {
+        match name {
+            "apache" => Ok(Service::Apache),
+            "mariadb" => Ok(Service::Mariadb),
+            _ => Err(format!("unknown service: {name}")),
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Service::Apache => "Apache",
+            Service::Mariadb => "MariaDB",
+        }
+    }
+
+    fn spare_ports(self) -> &'static [u16] {
+        match self {
+            Service::Apache => &[8080, 8000, 8081, 8888],
+            Service::Mariadb => &[3307, 3308, 3309],
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct StartError {
+    pub service: Service,
+    pub message: String,
+    pub port: Option<u16>,
+    pub free_port: Option<u16>,
+    /// The selected MariaDB's files are gone. A re-download fixes that, a restore doesn't.
+    pub missing: bool,
+}
+
+impl StartError {
+    pub fn new(service: Service, message: impl Into<String>) -> Self {
+        StartError {
+            service,
+            message: message.into(),
+            port: None,
+            free_port: None,
+            missing: false,
+        }
+    }
+}
+
+/// mariadbd.exe can go missing if someone deletes it or antivirus quarantines it.
+pub fn mariadb_missing(paths: &Paths) -> Option<StartError> {
+    if paths.mariadb().join("bin").join("mariadbd.exe").exists() {
+        return None;
+    }
+    Some(StartError {
+        missing: true,
+        ..StartError::new(
+            Service::Mariadb,
+            format!(
+                "MariaDB's files are missing from {}. Download that version again in MariaDB versions, your databases are still there.",
+                paths.mariadb().display()
+            ),
+        )
+    })
+}
+
+#[derive(Default)]
+pub struct Services {
+    running: HashMap<Service, Child>,
+    crashed: HashSet<Service>,
+    mailpit: Option<Child>,
+}
+
+impl Services {
+    pub fn is_running(&mut self, svc: Service) -> bool {
+        match self.running.get_mut(&svc) {
+            Some(child) => match child.try_wait() {
+                Ok(None) => true,
+                _ => {
+                    self.running.remove(&svc);
+                    self.crashed.insert(svc);
+                    false
+                }
+            },
+            None => false,
+        }
+    }
+
+    pub fn crashed(&self, svc: Service) -> bool {
+        self.crashed.contains(&svc)
+    }
+
+    pub fn start(
+        &mut self,
+        svc: Service,
+        paths: &Paths,
+        settings: &Settings,
+    ) -> Result<(), StartError> {
+        if self.is_running(svc) {
+            return Ok(());
+        }
+        self.crashed.remove(&svc);
+
+        let ports: &[(u16, &[u16])] = match svc {
+            Service::Apache if settings.https => &[
+                (settings.http_port, svc.spare_ports()),
+                (settings.https_port, &[8443, 4443, 9443]),
+            ],
+            Service::Apache => &[(settings.http_port, svc.spare_ports())],
+            Service::Mariadb => &[(settings.db_port, svc.spare_ports())],
+        };
+        for &(port, spare) in ports {
+            let Some(owner) = port_owner(port) else {
+                continue;
+            };
+            let taken = [settings.http_port, settings.https_port, settings.db_port];
+            let free_port = spare
+                .iter()
+                .copied()
+                .find(|p| !taken.contains(p) && port_owner(*p).is_none());
+            return Err(StartError {
+                service: svc,
+                message: format!(
+                    "{} can't start. Port {port} is used by {owner}.",
+                    svc.label()
+                ),
+                port: Some(port),
+                free_port,
+                missing: false,
+            });
+        }
+
+        if svc == Service::Mariadb {
+            if let Some(e) = mariadb_missing(paths) {
+                return Err(e);
+            }
+        }
+        // A shared project whose port has been taken in the meantime is left out, rather
+        // than failing the whole start.
+        let mut settings = settings.clone();
+        if svc == Service::Apache {
+            settings
+                .shared
+                .retain(|_, port| port_owner(*port).is_none());
+        }
+        let site_cert = svc == Service::Apache || !self.is_running(Service::Apache);
+        crate::config::prepare(paths, &settings, site_cert)
+            .map_err(|e| StartError::new(svc, crate::io_text(e)))?;
+
+        let child = match svc {
+            Service::Apache => start_apache(paths),
+            Service::Mariadb => start_mariadb(paths),
+        }
+        .map_err(|e| StartError::new(svc, e))?;
+        crate::procs::tie(&child);
+        self.running.insert(svc, child);
+
+        // A config error usually makes the server exit within 1.5 s. Catching that here
+        // lets the error carry the tail of the log.
+        let deadline = Instant::now() + Duration::from_millis(1500);
+        while Instant::now() < deadline {
+            if !self.is_running(svc) {
+                self.crashed.remove(&svc);
+                return Err(stopped_right_away(svc, paths));
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
+        // Don't return until logins work. InnoDB crash recovery can take a while, and
+        // callers such as restore and create database need a server that answers.
+        if svc == Service::Mariadb {
+            let deadline = Instant::now() + Duration::from_secs(60);
+            while !mariadb_answers(paths) && Instant::now() < deadline {
+                if !self.is_running(svc) {
+                    self.crashed.remove(&svc);
+                    return Err(stopped_right_away(svc, paths));
+                }
+                thread::sleep(Duration::from_millis(200));
+            }
+        }
+        if svc == Service::Apache && self.mailpit.is_none() {
+            self.mailpit = crate::mail::start(paths);
+        }
+        Ok(())
+    }
+
+    pub fn stop(&mut self, svc: Service, paths: &Paths) {
+        self.crashed.remove(&svc);
+        if svc == Service::Apache {
+            if let Some(mut mailpit) = self.mailpit.take() {
+                let _ = mailpit.kill();
+                let _ = mailpit.wait();
+            }
+        }
+        let Some(mut child) = self.running.remove(&svc) else {
+            return;
+        };
+
+        if svc == Service::Mariadb {
+            shut_down_mariadb(paths);
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while Instant::now() < deadline {
+                if let Ok(Some(_)) = child.try_wait() {
+                    return;
+                }
+                thread::sleep(Duration::from_millis(100));
+            }
+        }
+
+        // /T because Apache's worker is a child process and has to go too.
+        let _ = Command::new("taskkill")
+            .args(["/PID", &child.id().to_string(), "/T", "/F"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .status();
+        let _ = child.wait();
+
+        if svc == Service::Apache {
+            let _ = fs::remove_file(paths.logs().join("httpd.pid"));
+        }
+    }
+
+    pub fn stop_all(&mut self, paths: &Paths) {
+        self.stop(Service::Apache, paths);
+        self.stop(Service::Mariadb, paths);
+    }
+}
+
+fn stopped_right_away(svc: Service, paths: &Paths) -> StartError {
+    let log = match svc {
+        Service::Apache => last_lines(&paths.logs().join("apache_startup.log"), 3)
+            .or_else(|| last_lines(&paths.logs().join("apache_error.log"), 3)),
+        Service::Mariadb => last_lines(&paths.logs().join("mariadb_error.log"), 3),
+    };
+    let mut message = format!("{} stopped right after starting.", svc.label());
+    if let Some(log) = log {
+        message = format!("{message}\n{log}");
+    }
+    StartError::new(svc, message)
+}
+
+/// A clean shutdown spares InnoDB a crash recovery on the next start. mariadb-admin
+/// blocks until the server has exited, so it is abandoned after 15 s and killing the
+/// server is left to the caller.
+pub fn shut_down_mariadb(paths: &Paths) {
+    let Ok(mut admin) = admin(paths).arg("shutdown").spawn() else {
+        return;
+    };
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while let Ok(None) = admin.try_wait() {
+        if Instant::now() > deadline {
+            let _ = admin.kill();
+            break;
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+    let _ = admin.wait();
+}
+
+fn admin(paths: &Paths) -> Command {
+    let mut cmd = Command::new(paths.mariadb().join("bin").join("mariadb-admin.exe"));
+    cmd.arg(format!(
+        "--defaults-file={}",
+        paths.conf().join("my.ini").display()
+    ))
+    .creation_flags(CREATE_NO_WINDOW);
+    cmd
+}
+
+/// Uses `mariadb-admin ping` because a plain TCP probe makes MariaDB log
+/// "Aborted connection" on every start.
+fn mariadb_answers(paths: &Paths) -> bool {
+    admin(paths)
+        .args(["--connect-timeout=1", "ping"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+fn accepts(port: u16) -> bool {
+    TcpStream::connect_timeout(
+        &SocketAddr::from(([127, 0, 0, 1], port)),
+        Duration::from_millis(300),
+    )
+    .is_ok()
+}
+
+fn start_apache(paths: &Paths) -> Result<Child, String> {
+    let log = File::create(paths.logs().join("apache_startup.log")).map_err(crate::io_text)?;
+
+    // php8apache2_4.dll depends on DLLs next to php.exe.
+    let path = format!(
+        "{};{}",
+        paths.php().display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+
+    Command::new(paths.apache().join("bin").join("httpd.exe"))
+        .arg("-f")
+        .arg(paths.conf().join("httpd.conf"))
+        .env("PATH", path)
+        .env("PHP_INI_SCAN_DIR", paths.conf().join("php.d"))
+        .env("OPENSSL_CONF", paths.openssl_conf())
+        .current_dir(paths.apache())
+        .stdout(Stdio::null())
+        .stderr(log)
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn()
+        .map_err(|e| format!("Could not start Apache: {}", crate::io_text(e)))
+}
+
+fn start_mariadb(paths: &Paths) -> Result<Child, String> {
+    let bin = paths.mariadb().join("bin");
+
+    if !paths.data().join("mysql").exists() {
+        let had_folder = paths.data().exists();
+        let out = Command::new(bin.join("mariadb-install-db.exe"))
+            .arg(format!("--datadir={}", paths.data().display()))
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+            .map_err(|e| format!("Could not set up MariaDB: {}", crate::io_text(e)))?;
+        if !out.status.success() {
+            if !had_folder {
+                let _ = fs::remove_dir_all(paths.data());
+            }
+            return Err(format!(
+                "Could not set up MariaDB:\n{}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            ));
+        }
+    }
+
+    Command::new(bin.join("mariadbd.exe"))
+        .arg(format!(
+            "--defaults-file={}",
+            paths.conf().join("my.ini").display()
+        ))
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn()
+        .map_err(|e| format!("Could not start MariaDB: {}", crate::io_text(e)))
+}
+
+/// Who is listening on `port`, as text for the user, or None if the port is free.
+pub fn port_owner(port: u16) -> Option<String> {
+    // The servers only bind 127.0.0.1. That bind can succeed even while another process
+    // holds 0.0.0.0, so a successful bind is double-checked with a connect once the probe
+    // listener is dropped. Binding 0.0.0.0 here would trigger a Windows Firewall prompt.
+    let bound = TcpListener::bind(("127.0.0.1", port)).is_ok();
+    if bound && !accepts(port) {
+        return None;
+    }
+
+    let out = Command::new("netstat")
+        .args(["-ano", "-p", "TCP"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .ok()?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    let suffix = format!(":{port}");
+
+    let pid = text.lines().find_map(|line| {
+        let cols: Vec<&str> = line.split_whitespace().collect();
+        match cols.as_slice() {
+            // The state column is localized, so listening rows are matched by their
+            // 0.0.0.0:0 foreign address instead.
+            [_, local, "0.0.0.0:0", _, pid] if local.ends_with(&suffix) => Some(pid.to_string()),
+            _ => None,
+        }
+    });
+    let Some(pid) = pid else {
+        return Some("another program".into());
+    };
+    if pid == "4" {
+        // PID 4 is System. On port 80 that's almost always HTTP.sys (IIS or the HTTP service).
+        return Some("Windows (System, PID 4)".into());
+    }
+
+    let out = Command::new("tasklist")
+        .args(["/FI", &format!("PID eq {pid}"), "/FO", "CSV", "/NH"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .ok()?;
+    let name = String::from_utf8_lossy(&out.stdout)
+        .split(',')
+        .next()
+        .map(|s| s.trim().trim_matches('"').to_string())
+        .filter(|s| !s.is_empty() && !s.starts_with("INFO"));
+
+    Some(match name {
+        Some(name) => format!("{name} (PID {pid})"),
+        None => format!("PID {pid}"),
+    })
+}
+
+fn last_lines(path: &Path, n: usize) -> Option<String> {
+    let mut file = File::open(path).ok()?;
+    let len = file.metadata().ok()?.len();
+    file.seek(SeekFrom::Start(len.saturating_sub(4096))).ok()?;
+    let mut buf = Vec::new();
+    file.read_to_end(&mut buf).ok()?;
+
+    let text = String::from_utf8_lossy(&buf);
+    let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
+    if lines.is_empty() {
+        return None;
+    }
+    Some(lines[lines.len().saturating_sub(n)..].join("\n"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+    use std::net::TcpStream;
+    use std::path::PathBuf;
+
+    fn get(port: u16, host: &str, path: &str) -> String {
+        let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        write!(s, "GET {path} HTTP/1.0\r\nHost: {host}\r\n\r\n").unwrap();
+        let mut body = String::new();
+        s.read_to_string(&mut body).unwrap();
+        body
+    }
+
+    #[test]
+    fn port_owner_names_the_process() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+
+        let owner = port_owner(port).expect("port should be busy");
+        assert!(owner.contains(&std::process::id().to_string()), "{owner}");
+
+        drop(listener);
+        assert!(port_owner(port).is_none());
+    }
+
+    #[test]
+    #[ignore = "starts the servers from `npm run fetch-stack` on ports 8081 and 3317"]
+    fn servers_start_and_serve_pages() {
+        // A root of its own, so it can't clash with a running ZenLocal over C:\ZenLocal\data.
+        let root = std::env::temp_dir().join("zenlocal-test");
+        let _ = fs::remove_dir_all(&root);
+        let paths = Paths::new(
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../stack"),
+            root.clone(),
+        );
+        let settings = Settings {
+            http_port: 8081,
+            db_port: 3317,
+            ..Default::default()
+        };
+        let mut services = Services::default();
+
+        let site = |name: &str| {
+            let dir = root.join("www").join(name);
+            fs::create_dir_all(&dir).unwrap();
+            let php = format!("<?php echo '{name} root=', $_SERVER['DOCUMENT_ROOT'];");
+            fs::write(dir.join("index.php"), php).unwrap();
+        };
+        site("blog");
+        site("my.shop");
+        // No port given, so this only works if php.ini sets mysqli.default_port.
+        let dbcheck = root.join("www").join("dbcheck");
+        fs::create_dir_all(&dbcheck).unwrap();
+        fs::write(
+            dbcheck.join("index.php"),
+            "<?php $db = new mysqli('127.0.0.1', 'root', ''); echo 'db port ', $db->query('SELECT @@port')->fetch_row()[0];",
+        )
+        .unwrap();
+        // Old projects and plugins still ship Apache 2.2 Order/Allow rules.
+        let old = root.join("www").join("old");
+        fs::create_dir_all(&old).unwrap();
+        fs::write(old.join(".htaccess"), "Order allow,deny\nAllow from all\n").unwrap();
+        fs::write(old.join("index.php"), "<?php echo 'old htaccess ok';").unwrap();
+        let ca = root.join("www").join("ca");
+        fs::create_dir_all(&ca).unwrap();
+        fs::write(
+            ca.join("index.php"),
+            "<?php echo is_file(ini_get('curl.cainfo')) ? 'ca bundle ok' : 'no ca bundle';",
+        )
+        .unwrap();
+        let mailer = root.join("www").join("mailer");
+        fs::create_dir_all(&mailer).unwrap();
+        fs::write(
+            mailer.join("index.php"),
+            "<?php echo mail('someone@example.com', 'Hello', 'Test') ? 'mail sent' : 'mail failed';",
+        )
+        .unwrap();
+
+        services.start(Service::Mariadb, &paths, &settings).unwrap();
+        services.start(Service::Apache, &paths, &settings).unwrap();
+
+        // Adminer has no auto-login, so reaching its login page is enough.
+        let www = root.join("www").display().to_string().replace('\\', "/");
+        let blog = format!("blog root={www}/blog");
+        let shop = format!("my.shop root={www}/my.shop");
+        let pages = [
+            ("localhost", "/", "Your server is running"),
+            ("localhost", "/phpmyadmin/", "information_schema"),
+            ("127.0.0.1", "/phpmyadmin/", "information_schema"),
+            // A foreign domain that resolves to 127.0.0.1, as in DNS rebinding.
+            ("evil.example", "/phpmyadmin/", "403 Forbidden"),
+            ("old.localhost", "/", "old htaccess ok"),
+            ("ca.localhost", "/", "ca bundle ok"),
+            ("localhost", "/adminer/", "Login - Adminer"),
+            ("localhost", "/blog/", "blog root="),
+            ("blog.localhost", "/", blog.as_str()),
+            ("blog.test", "/", blog.as_str()),
+            ("my.shop.test", "/", shop.as_str()),
+            ("mailer.localhost", "/", "mail sent"),
+            ("dbcheck.localhost", "/", "db port 3317"),
+        ];
+        let responses: Vec<String> = pages
+            .iter()
+            .map(|(host, path, _)| get(8081, host, path))
+            .collect();
+        let unread = crate::mail::unread();
+
+        // Stop before asserting anything, so a failure doesn't leave the servers running.
+        services.stop_all(&paths);
+        let log =
+            fs::read_to_string(root.join("logs").join("mariadb_error.log")).unwrap_or_default();
+
+        for ((host, path, marker), res) in pages.iter().zip(&responses) {
+            for bad in ["Fatal error", "Warning:", "Deprecated:", "Access denied"] {
+                assert!(!res.contains(bad), "{host}{path} contains {bad:?}");
+            }
+            assert!(
+                res.contains(marker),
+                "{host}{path} is missing {marker:?}:
+{res}"
+            );
+        }
+        assert_eq!(unread, Some(1), "Mailpit should have caught the mail");
+        assert!(
+            log.contains("Shutdown complete"),
+            "MariaDB didn't shut down cleanly:\n{log}"
+        );
+        assert!(!log.contains("Aborted connection"), "{log}");
+        assert!(port_owner(8081).is_none());
+        assert!(
+            port_owner(crate::mail::WEB_PORT).is_none(),
+            "Mailpit stops with Apache"
+        );
+        assert!(port_owner(3317).is_none());
+        let _ = fs::remove_dir_all(&root);
+    }
+}

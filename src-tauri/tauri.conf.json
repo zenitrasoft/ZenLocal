@@ -1,0 +1,71 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "ZenLocal",
+  "version": "../package.json",
+  "identifier": "com.zenitrasoft.zenlocal",
+  "build": {
+    "beforeDevCommand": "npm run dev",
+    "devUrl": "http://localhost:1431",
+    "beforeBuildCommand": "npm run build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "title": "ZenLocal",
+        "width": 920,
+        "height": 600,
+        "minWidth": 800,
+        "minHeight": 560,
+        "decorations": false,
+        "center": true,
+        "label": "main",
+        "visible": false
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: http: https:; connect-src ipc: http://ipc.localhost"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": [
+      "nsis"
+    ],
+    "publisher": "ZenitraSoft",
+    "copyright": "© 2026 ZenitraSoft",
+    "shortDescription": "Local Apache, PHP and MariaDB server",
+    "resources": {
+      "../stack/": "stack/"
+    },
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ],
+    "windows": {
+      "nsis": {
+        "installMode": "currentUser",
+        "installerIcon": "icons/icon.ico",
+        "uninstallerIcon": "icons/icon.ico",
+        "sidebarImage": "installer/sidebar.bmp",
+        "installerHooks": "windows/hooks.nsh",
+        "customLanguageFiles": { "English": "windows/English.nsh" }
+      }
+    },
+    "createUpdaterArtifacts": true
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEUwREJCNTY3QTQ4OERFNUQKUldSZDNvaWtaN1hiNEdoWjFWVDB0R1ZWWlpIUTBjMEw2Wmh0eDlwT1FIVUJUSGlUNm1UbnZnRmwK",
+      "endpoints": [
+        "https://github.com/zenitrasoft/ZenLocal/releases/latest/download/latest.json"
+      ],
+      "windows": {
+        "installMode": "passive"
+      }
+    }
+  }
+}

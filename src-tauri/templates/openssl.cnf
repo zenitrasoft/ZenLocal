@@ -1,0 +1,5 @@
+# Written by ZenLocal. PHP for Windows doesn't ship an openssl.cnf, and
+# openssl_pkey_new() and openssl_csr_new() fail without one.
+[req]
+distinguished_name = req_distinguished_name
+[req_distinguished_name]
