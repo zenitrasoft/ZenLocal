@@ -900,6 +900,7 @@ fn switch_mariadb(state: &AppState, target: Option<String>) -> Result<(), String
 async fn remove_version(
     kind: Kind,
     version: String,
+    window: tauri::WebviewWindow,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
     if versions_in_use(&state).get(kind.folder()) == Some(&version) {
@@ -907,21 +908,49 @@ async fn remove_version(
             "{version} is in use. Switch to another version first."
         ));
     }
-    versions::remove(&state.paths, kind, &version)?;
-    // The databases were migrated when switching away from this version, so its
-    // datadirs are only stale copies.
+    // The databases moved over when the user switched away, but user accounts and grants
+    // didn't, and backups leave the mysql database out. So the datadirs go to the Recycle
+    // Bin, after asking.
+    let mut datadirs = Vec::new();
     if kind == Kind::Mariadb {
-        let data = state.paths.root.join("data");
         let own = format!("mariadb-{version}");
         let earlier = format!("{own}-earlier-");
-        for entry in fs::read_dir(&data).into_iter().flatten().flatten() {
+        for entry in fs::read_dir(state.paths.root.join("data"))
+            .into_iter()
+            .flatten()
+            .flatten()
+        {
             let name = entry.file_name().to_string_lossy().into_owned();
             if name == own || name.starts_with(&earlier) {
-                let _ = fs::remove_dir_all(entry.path());
+                datadirs.push(entry.path());
             }
         }
     }
-    Ok(())
+    if !datadirs.is_empty() {
+        use tauri_plugin_dialog::{MessageDialogButtons, MessageDialogKind};
+        let remove = window
+            .dialog()
+            .message(format!(
+                "MariaDB {version} keeps its own data folder, with the user accounts you added \
+                 while you used it. It goes to the Recycle Bin along with the version."
+            ))
+            .title(format!("Remove MariaDB {version}?"))
+            .kind(MessageDialogKind::Warning)
+            .buttons(MessageDialogButtons::OkCancelCustom(
+                "Remove".into(),
+                "Cancel".into(),
+            ))
+            .parent(&window)
+            .blocking_show();
+        if !remove {
+            return Ok(());
+        }
+        let owner = window.hwnd().map_or(std::ptr::null_mut(), |h| h.0);
+        for dir in &datadirs {
+            project::to_recycle_bin(dir, owner)?;
+        }
+    }
+    versions::remove(&state.paths, kind, &version)
 }
 
 #[tauri::command]
