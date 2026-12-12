@@ -1360,12 +1360,22 @@ function openRestore(b: Backup) {
   restoring = b;
   $('#restore-date').textContent = b.label;
   restoreDb.replaceChildren();
-  if (b.databases.length > 1) restoreDb.append(new Option('All databases', ''));
   for (const db of b.databases) restoreDb.append(new Option(db, db));
+  if (b.databases.length > 1) restoreDb.append(new Option('All databases', ''));
+  restoreDb.selectedIndex = 0;
+  restoreHint();
   $('#restore-error').textContent = '';
   $<HTMLButtonElement>('#restore-go').disabled = false;
   restoreDialog.showModal();
 }
+
+function restoreHint() {
+  $('#restore-hint').textContent = restoreDb.value
+    ? "The database is replaced with the copy from this backup. What's in it now is backed up first."
+    : "Every database in this backup is replaced with its copy. What's in them now is backed up first.";
+}
+
+restoreDb.addEventListener('change', restoreHint);
 
 restoreDialog.querySelector('form')!.addEventListener('submit', async (e) => {
   e.preventDefault();
