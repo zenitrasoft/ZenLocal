@@ -99,7 +99,7 @@ const SERVERS: [&str; 3] = ["httpd.exe", "mariadbd.exe", "mailpit.exe"];
 /// Only processes whose image is under `stack` or `root` count, so another Apache or
 /// MySQL install on the machine is never touched.
 fn leftovers(paths: &Paths) -> Vec<(u32, String)> {
-    let ours = [plain(&paths.stack), plain(&paths.root)];
+    let ours = our_dirs(paths);
     let mut found = Vec::new();
     unsafe {
         let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
@@ -142,6 +142,16 @@ fn image(pid: u32) -> Option<String> {
         CloseHandle(process);
         (ok != 0).then(|| String::from_utf16_lossy(&buf[..len as usize]))
     }
+}
+
+/// A process started through the junction of config::ascii_stack has the real path as its
+/// image name, so the folder the junction points to counts too.
+fn our_dirs(paths: &Paths) -> Vec<String> {
+    let mut dirs = vec![plain(&paths.stack), plain(&paths.root)];
+    if let Ok(real) = std::fs::canonicalize(&paths.stack) {
+        dirs.push(plain(&real));
+    }
+    dirs
 }
 
 /// The trailing backslash keeps C:\ZenLocal from prefix-matching C:\ZenLocalOld.
@@ -193,5 +203,41 @@ mod tests {
         let _ = child.wait();
         assert!(started.elapsed() < Duration::from_secs(10));
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_server_run_through_the_stack_junction_is_found() {
+        let base = std::env::temp_dir().join("zenlocal-procs-junction");
+        let _ = std::fs::remove_dir_all(&base);
+        // As with an install under C:\Users\<non-ASCII>, reached from <root>\stack.
+        let (real, root) = (base.join("install"), base.join("root"));
+        std::fs::create_dir_all(real.join("mailpit")).unwrap();
+        std::fs::create_dir_all(&root).unwrap();
+        let ping = PathBuf::from(std::env::var("SystemRoot").unwrap())
+            .join("System32")
+            .join("PING.EXE");
+        std::fs::copy(ping, real.join("mailpit").join("mailpit.exe")).unwrap();
+        let link = root.join("stack");
+        let made = Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&link)
+            .arg(&real)
+            .stdout(std::process::Stdio::null())
+            .status()
+            .unwrap();
+        assert!(made.success());
+        let mut child = Command::new(link.join("mailpit").join("mailpit.exe"))
+            .args(["-n", "60", "127.0.0.1"])
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+
+        let paths = Paths::new(link.clone(), root.clone());
+        let found = leftovers(&paths);
+        let _ = child.kill();
+        let _ = child.wait();
+        std::fs::remove_dir(&link).unwrap();
+        let _ = std::fs::remove_dir_all(&base);
+        assert!(found.iter().any(|(pid, _)| *pid == child.id()), "{found:?}");
     }
 }
