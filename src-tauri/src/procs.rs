@@ -144,6 +144,18 @@ fn image(pid: u32) -> Option<String> {
     }
 }
 
+/// True when `pid` runs `exe` from `stack` or `root`. A process of another account can't be
+/// opened, so it never counts.
+pub fn is_ours(pid: u32, exe: &str, paths: &Paths) -> bool {
+    let Some(image) = image(pid).map(|i| i.to_lowercase()) else {
+        return false;
+    };
+    let in_ours = our_dirs(paths)
+        .iter()
+        .any(|dir| image.starts_with(dir.as_str()));
+    in_ours && image.ends_with(&format!("\\{exe}"))
+}
+
 /// A process started through the junction of config::ascii_stack has the real path as its
 /// image name, so the folder the junction points to counts too.
 fn our_dirs(paths: &Paths) -> Vec<String> {
@@ -234,10 +246,12 @@ mod tests {
 
         let paths = Paths::new(link.clone(), root.clone());
         let found = leftovers(&paths);
+        let ours = is_ours(child.id(), "mailpit.exe", &paths);
         let _ = child.kill();
         let _ = child.wait();
         std::fs::remove_dir(&link).unwrap();
         let _ = std::fs::remove_dir_all(&base);
         assert!(found.iter().any(|(pid, _)| *pid == child.id()), "{found:?}");
+        assert!(ours);
     }
 }

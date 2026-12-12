@@ -477,6 +477,11 @@ main {
   text-align: center;
 }
 
+.hero-link.failed .mail-count {
+  background: var(--danger);
+  color: #fff;
+}
+
 .hero-link:hover {
   background: rgb(255 255 255 / 0.22);
   color: #fff;

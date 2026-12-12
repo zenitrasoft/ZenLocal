@@ -24,6 +24,7 @@ interface Status {
   hosts_declined: boolean;
   https_port: number | null;
   mail: number | null;
+  mail_problem: string | null;
 }
 
 interface Problem {
@@ -185,6 +186,8 @@ function renderBanner(s: Status) {
   banner.hidden = !text.textContent;
 }
 
+const mailTitle = $('#open-mail').title;
+
 function renderHero(s: Status) {
   const all = s.apache.running && s.mariadb.running;
   const any = s.apache.running || s.mariadb.running;
@@ -232,8 +235,11 @@ function renderHero(s: Status) {
     subline.textContent = 'Press the button to start Apache, PHP and MariaDB.';
   }
 
-  $('#open-mail').hidden = s.mail === null;
-  $('#mail-count').textContent = s.mail ? String(s.mail) : '';
+  const openMail = $('#open-mail');
+  openMail.hidden = s.mail === null && !s.mail_problem;
+  openMail.classList.toggle('failed', !!s.mail_problem);
+  openMail.title = s.mail_problem ?? mailTitle;
+  $('#mail-count').textContent = s.mail_problem ? '!' : s.mail ? String(s.mail) : '';
 
   const bar = $('#progress');
   bar.hidden = progress === null;

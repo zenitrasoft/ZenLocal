@@ -8,7 +8,7 @@ use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
 use crate::config::Paths;
-use crate::service::port_owner;
+use crate::service::{listener_pid, port_owner};
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
@@ -20,14 +20,15 @@ pub fn inbox_url() -> String {
     format!("http://127.0.0.1:{WEB_PORT}/")
 }
 
-/// Returns None if either port is taken. That's usually a leftover Mailpit,
-/// which works just as well.
-pub fn start(paths: &Paths) -> Option<Child> {
-    if port_owner(SMTP_PORT).is_some() || port_owner(WEB_PORT).is_some() {
-        return None;
+/// Returns None when a Mailpit of ours from an earlier run has the ports, which works just as
+/// well.
+pub fn start(paths: &Paths) -> Result<Option<Child>, String> {
+    if held_by_our_mailpit([SMTP_PORT, WEB_PORT], paths)? {
+        return Ok(None);
     }
     let dir = paths.root.join("mail");
-    fs::create_dir_all(&dir).ok()?;
+    let cant_start = |e| format!("Mailpit couldn't start: {}", crate::io_text(e));
+    fs::create_dir_all(&dir).map_err(cant_start)?;
     Command::new(paths.stack.join("mailpit").join("mailpit.exe"))
         .arg("--smtp")
         .arg(format!("127.0.0.1:{SMTP_PORT}"))
@@ -43,8 +44,28 @@ pub fn start(paths: &Paths) -> Option<Child> {
         .stderr(Stdio::null())
         .creation_flags(CREATE_NO_WINDOW)
         .spawn()
-        .ok()
+        .map_err(cant_start)
         .inspect(crate::procs::tie)
+        .map(Some)
+}
+
+/// Any other program on these ports would get the mail of every project, and the panel would
+/// show its inbox as ours, so it's an error rather than something to share.
+fn held_by_our_mailpit(ports: [u16; 2], paths: &Paths) -> Result<bool, String> {
+    let mut held = false;
+    for port in ports {
+        let Some(owner) = port_owner(port) else {
+            continue;
+        };
+        if !listener_pid(port).is_some_and(|pid| crate::procs::is_ours(pid, "mailpit.exe", paths)) {
+            return Err(format!(
+                "Port {port} is in use by {owner}, so Mailpit couldn't start and the mail your \
+                 projects send won't reach this inbox. Close that program, then restart Apache."
+            ));
+        }
+        held = true;
+    }
+    Ok(held)
 }
 
 pub fn unread() -> Option<u64> {
@@ -220,4 +241,95 @@ pub async fn delete_all() -> Result<(), String> {
 /// Links in a message are opened externally only if they're http(s).
 pub fn is_web_link(url: &str) -> bool {
     url.starts_with("http://") || url.starts_with("https://")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::TcpListener;
+    use std::path::PathBuf;
+    use std::time::Instant;
+
+    fn test_paths() -> Paths {
+        Paths::new(
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../stack"),
+            std::env::temp_dir().join("zenlocal-mail-test"),
+        )
+    }
+
+    fn free_port() -> u16 {
+        TcpListener::bind(("127.0.0.1", 0))
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port()
+    }
+
+    #[test]
+    fn another_program_on_a_mail_port_is_reported() {
+        let paths = test_paths();
+        let (a, b) = (free_port(), free_port());
+        assert_eq!(held_by_our_mailpit([a, b], &paths), Ok(false));
+
+        let other = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let taken = other.local_addr().unwrap().port();
+        let err = held_by_our_mailpit([a, taken], &paths).unwrap_err();
+        assert!(err.contains(&format!("Port {taken}")), "{err}");
+        assert!(
+            err.contains(&format!("PID {}", std::process::id())),
+            "{err}"
+        );
+    }
+
+    fn held_while_running(paths: &Paths) -> Result<bool, String> {
+        let (smtp, web) = (free_port(), free_port());
+        let mut mailpit = Command::new(paths.stack.join("mailpit").join("mailpit.exe"))
+            .arg("--smtp")
+            .arg(format!("127.0.0.1:{smtp}"))
+            .arg("--listen")
+            .arg(format!("127.0.0.1:{web}"))
+            .args(["--database", ""])
+            .arg("--disable-version-check")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while (port_owner(smtp).is_none() || port_owner(web).is_none()) && Instant::now() < deadline
+        {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        let held = held_by_our_mailpit([smtp, web], paths);
+        let _ = mailpit.kill();
+        let _ = mailpit.wait();
+        held
+    }
+
+    #[test]
+    #[ignore = "needs Mailpit from `npm run fetch-stack`"]
+    fn a_mailpit_of_ours_is_left_running() {
+        let stack = fs::canonicalize(test_paths().stack).unwrap();
+        let stack = PathBuf::from(stack.to_str().unwrap().trim_start_matches(r"\\?\"));
+        let root = std::env::temp_dir().join("zenlocal-mail-test");
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let direct = held_while_running(&Paths::new(stack.clone(), root.clone()));
+
+        // config::ascii_stack runs a stack under C:\Users\<non-ASCII> through this junction.
+        let link = root.join("stack");
+        let made = Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&link)
+            .arg(&stack)
+            .stdout(Stdio::null())
+            .status()
+            .unwrap();
+        assert!(made.success());
+        let through_link = held_while_running(&Paths::new(link.clone(), root.clone()));
+        fs::remove_dir(&link).unwrap();
+        let _ = fs::remove_dir_all(&root);
+
+        assert_eq!(direct, Ok(true));
+        assert_eq!(through_link, Ok(true));
+    }
 }

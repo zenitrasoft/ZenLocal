@@ -92,6 +92,8 @@ pub struct Services {
     /// What the running Apache serves from a web root subfolder.
     web_roots: Vec<String>,
     mailpit: Option<Child>,
+    /// Why Mailpit isn't running alongside Apache.
+    mail_problem: Option<String>,
 }
 
 impl Services {
@@ -214,14 +216,22 @@ impl Services {
             }
         }
         if svc == Service::Apache && self.mailpit.is_none() {
-            self.mailpit = crate::mail::start(paths);
+            match crate::mail::start(paths) {
+                Ok(mailpit) => (self.mailpit, self.mail_problem) = (mailpit, None),
+                Err(e) => self.mail_problem = Some(e),
+            }
         }
         Ok(())
+    }
+
+    pub fn mail_problem(&self) -> Option<&str> {
+        self.mail_problem.as_deref()
     }
 
     pub fn stop(&mut self, svc: Service, paths: &Paths) {
         self.crashed.remove(&svc);
         if svc == Service::Apache {
+            self.mail_problem = None;
             if let Some(mut mailpit) = self.mailpit.take() {
                 let _ = mailpit.kill();
                 let _ = mailpit.wait();
@@ -412,28 +422,10 @@ pub fn port_owner(port: u16) -> Option<String> {
     {
         return None;
     }
-
-    let out = Command::new("netstat")
-        .args(["-ano", "-p", "TCP"])
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()
-        .ok()?;
-    let text = String::from_utf8_lossy(&out.stdout);
-    let suffix = format!(":{port}");
-
-    let pid = text.lines().find_map(|line| {
-        let cols: Vec<&str> = line.split_whitespace().collect();
-        match cols.as_slice() {
-            // The state column is localized, so listening rows are matched by their
-            // 0.0.0.0:0 foreign address instead.
-            [_, local, "0.0.0.0:0", _, pid] if local.ends_with(&suffix) => Some(pid.to_string()),
-            _ => None,
-        }
-    });
-    let Some(pid) = pid else {
+    let Some(pid) = listener_pid(port) else {
         return Some("another program".into());
     };
-    if pid == "4" {
+    if pid == 4 {
         // PID 4 is System. On port 80 that's almost always HTTP.sys (IIS or the HTTP service).
         return Some("Windows (System, PID 4)".into());
     }
@@ -453,6 +445,26 @@ pub fn port_owner(port: u16) -> Option<String> {
         Some(name) => format!("{name} (PID {pid})"),
         None => format!("PID {pid}"),
     })
+}
+
+pub fn listener_pid(port: u16) -> Option<u32> {
+    let out = Command::new("netstat")
+        .args(["-ano", "-p", "TCP"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .ok()?;
+    let suffix = format!(":{port}");
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .find_map(|line| {
+            let cols: Vec<&str> = line.split_whitespace().collect();
+            match cols.as_slice() {
+                // The state column is localized, so listening rows are matched by their
+                // 0.0.0.0:0 foreign address instead.
+                [_, local, "0.0.0.0:0", _, pid] if local.ends_with(&suffix) => pid.parse().ok(),
+                _ => None,
+            }
+        })
 }
 
 fn last_lines(path: &Path, n: usize) -> Option<String> {

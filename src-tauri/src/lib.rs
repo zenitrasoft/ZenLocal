@@ -175,6 +175,7 @@ struct Status {
     https_port: Option<u16>,
     /// Number of unread Mailpit messages, None when Mailpit isn't running.
     mail: Option<u64>,
+    mail_problem: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -211,7 +212,7 @@ async fn status(app: AppHandle, state: State<'_, AppState>) -> Result<Status, St
             name,
         })
         .collect();
-    let (apache, mariadb) = {
+    let (apache, mariadb, mail_problem) = {
         let mut services = state.services.lock().unwrap();
         let mut server = |svc, port| Server {
             running: services.is_running(svc),
@@ -221,12 +222,18 @@ async fn status(app: AppHandle, state: State<'_, AppState>) -> Result<Status, St
         (
             server(Service::Apache, settings.http_port),
             server(Service::Mariadb, settings.db_port),
+            services.mail_problem().map(str::to_owned),
         )
     };
     // Mailpit is queried after the services lock is dropped. A slow response there
     // shouldn't hold up start and stop.
     let status = Status {
-        mail: if apache.running { mail::unread() } else { None },
+        mail: if apache.running && mail_problem.is_none() {
+            mail::unread()
+        } else {
+            None
+        },
+        mail_problem,
         apache,
         mariadb,
         versions: versions_in_use(&state),
@@ -286,18 +293,29 @@ fn ask_for_hosts(state: &AppState, names: &[String]) -> Result<(), String> {
     result.map_err(String::from)
 }
 
+/// Keeps the inbox from reading another program that has Mailpit's port.
+fn mail_ready(state: &AppState) -> Result<(), String> {
+    match state.services.lock().unwrap().mail_problem() {
+        Some(problem) => Err(problem.to_owned()),
+        None => Ok(()),
+    }
+}
+
 #[tauri::command]
-async fn mail_list() -> Result<Vec<mail::Summary>, String> {
+async fn mail_list(state: State<'_, AppState>) -> Result<Vec<mail::Summary>, String> {
+    mail_ready(&state)?;
     mail::list().await
 }
 
 #[tauri::command]
-async fn mail_message(id: String) -> Result<mail::Message, String> {
+async fn mail_message(id: String, state: State<'_, AppState>) -> Result<mail::Message, String> {
+    mail_ready(&state)?;
     mail::message(&id).await
 }
 
 #[tauri::command]
-async fn mail_delete_all() -> Result<(), String> {
+async fn mail_delete_all(state: State<'_, AppState>) -> Result<(), String> {
+    mail_ready(&state)?;
     mail::delete_all().await
 }
 
