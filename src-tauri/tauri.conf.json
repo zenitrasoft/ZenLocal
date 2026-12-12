@@ -61,7 +61,7 @@
   },
   "plugins": {
     "updater": {
-      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEUwREJCNTY3QTQ4OERFNUQKUldSZDNvaWtaN1hiNEdoWjFWVDB0R1ZWWlpIUTBjMEw2Wmh0eDlwT1FIVUJUSGlUNm1UbnZnRmwK",
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDREODc2NDg3Q0RDQjU1MTgKUldRWVZjdk5oMlNIVFVvRTFLVVI3S0VYTW1hdGJjc0FQUHgwbmZkaWhPM042QXJ0M1RuTW9sNCsK",
       "endpoints": [
         "https://github.com/zenitrasoft/ZenLocal/releases/latest/download/latest.json"
       ],

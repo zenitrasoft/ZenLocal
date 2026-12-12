@@ -4,7 +4,7 @@
 //   npm run release publish    upload that folder as a GitHub release
 //
 // The signing key comes from TAURI_SIGNING_PRIVATE_KEY, or else from
-// %USERPROFILE%\.tauri\zenitra-butce.key (the shared ZenitraSoft updater key).
+// %USERPROFILE%\.tauri\zenlocal.key.
 // The password comes from TAURI_SIGNING_PRIVATE_KEY_PASSWORD or is asked for.
 // Release notes are taken from the version's section in CHANGELOG.md.
 
@@ -34,6 +34,13 @@ function notes() {
   const body = text.slice(start).split('\n').slice(1);
   const end = body.findIndex((line) => line.startsWith('## '));
   return (end < 0 ? body : body.slice(0, end)).join('\n').trim();
+}
+
+/// The minisign key ID in a public key or a signature, as Tauri stores them: base64 of the
+/// minisign text, whose second line is base64 of the algorithm, the key ID and the rest.
+function keyId(b64) {
+  const line = Buffer.from(b64.trim(), 'base64').toString('utf8').split('\n')[1] ?? '';
+  return Buffer.from(line, 'base64').subarray(2, 10).reverse().toString('hex').toUpperCase();
 }
 
 function askHidden(question) {
@@ -67,7 +74,7 @@ async function build() {
   const text = notes();
   let key = process.env.TAURI_SIGNING_PRIVATE_KEY;
   if (!key) {
-    const file = join(homedir(), '.tauri', 'zenitra-butce.key');
+    const file = join(homedir(), '.tauri', 'zenlocal.key');
     if (!existsSync(file)) fail(`Signing key not found: ${file}`);
     key = readFileSync(file, 'utf8').trim();
   }
@@ -89,9 +96,15 @@ async function build() {
   const probe = join(tmpdir(), 'zenlocal-sign-probe.txt');
   writeFileSync(probe, 'probe');
   const signed = spawnSync('npx', ['tauri', 'signer', 'sign', probe], { cwd: root, shell: true, env });
+  const signedBy = signed.status === 0 ? keyId(readFileSync(`${probe}.sig`, 'utf8')) : null;
   rmSync(probe, { force: true });
   rmSync(`${probe}.sig`, { force: true });
   if (signed.status !== 0) fail('The updater key or its password is wrong.');
+  // Installs only take updates signed by the key in tauri.conf.json, so any other key
+  // would ship a release that no one can update to.
+  const conf = JSON.parse(readFileSync(join(root, 'src-tauri', 'tauri.conf.json'), 'utf8'));
+  const expected = keyId(conf.plugins.updater.pubkey);
+  if (signedBy !== expected) fail(`The key signs as ${signedBy}, but tauri.conf.json expects ${expected}.`);
 
   const run = spawnSync('npx', ['tauri', 'build'], { cwd: root, stdio: 'inherit', shell: true, env });
   if (run.status !== 0) fail('tauri build failed.');
