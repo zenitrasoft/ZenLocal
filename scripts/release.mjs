@@ -3,6 +3,7 @@
 //
 //   npm run release            build into release/<version>/
 //   npm run release publish    upload that folder as a GitHub release
+//   npm run release notes      print the notes the GitHub release gets
 //
 // The signing key comes from TAURI_SIGNING_PRIVATE_KEY, or else from
 // %USERPROFILE%\.tauri\zenlocal.key.
@@ -23,6 +24,12 @@ const tag = `v${version}`;
 const out = join(root, 'release', version);
 const exe = `ZenLocal_${version}_x64-setup.exe`;
 
+// Under the notes on GitHub only; the update dialog shows them without it.
+// The SmartScreen part goes once the installer is code-signed.
+const NOTES_FOOTER = `The installer isn't code-signed yet, so Windows may say "Windows protected your PC". Click **More info**, then **Run anyway**.
+
+MariaDB and phpMyAdmin ship under GPL-2.0; their source code is attached below.`;
+
 function fail(msg) {
   console.error(msg);
   process.exit(1);
@@ -36,6 +43,10 @@ function notes() {
   const body = text.slice(start).split('\n').slice(1);
   const end = body.findIndex((line) => line.startsWith('## '));
   return (end < 0 ? body : body.slice(0, end)).join('\n').trim();
+}
+
+function releaseNotes() {
+  return `${notes()}\n\n---\n\n${NOTES_FOOTER}`;
 }
 
 /// The minisign key ID in a public key or a signature, as Tauri stores them: base64 of the
@@ -147,7 +158,7 @@ function publish() {
       'release', 'create', tag,
       '--repo', REPO,
       '--title', `ZenLocal ${version}`,
-      '--notes', notes(),
+      '--notes', releaseNotes(),
       ...files.map((f) => join(out, f)),
     ],
     { stdio: 'inherit' },
@@ -158,4 +169,5 @@ function publish() {
 const cmd = process.argv[2];
 if (!cmd) await build();
 else if (cmd === 'publish') publish();
-else fail('Usage: node scripts/release.mjs [publish]');
+else if (cmd === 'notes') console.log(releaseNotes());
+else fail('Usage: node scripts/release.mjs [publish | notes]');
