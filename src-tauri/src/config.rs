@@ -493,6 +493,9 @@ fn vars(paths: &Paths, settings: &Settings) -> Vec<(&'static str, String)> {
         .iter()
         .map(|e| format!("extension = {e}"))
         .collect();
+    // Not settings.mariadb_version: a switch starts the new version before saving it.
+    let mariadb = paths.selected().mariadb;
+    let mariadb = mariadb.as_deref();
     let php_module = if paths.php().join("php7apache2_4.dll").exists() {
         format!(
             "LoadModule php7_module \"{}/php7apache2_4.dll\"",
@@ -561,7 +564,7 @@ fn vars(paths: &Paths, settings: &Settings) -> Vec<(&'static str, String)> {
         (
             "{db_bind}",
             // A list from 10.11 on.
-            if ipv6_loopback() && mariadb_at_least(settings.mariadb_version.as_deref(), (10, 11)) {
+            if ipv6_loopback() && mariadb_at_least(mariadb, (10, 11)) {
                 "127.0.0.1,::1"
             } else {
                 "127.0.0.1"
@@ -572,7 +575,7 @@ fn vars(paths: &Paths, settings: &Settings) -> Vec<(&'static str, String)> {
             "{db_collations}",
             // From 11.2 on, CREATE DATABASE ... CHARACTER SET utf8mb4 takes its collation
             // from here rather than collation-server, and 11.5 made that uca1400_ai_ci.
-            if mariadb_at_least(settings.mariadb_version.as_deref(), (11, 2)) {
+            if mariadb_at_least(mariadb, (11, 2)) {
                 "character_set_collations = utf8mb4=utf8mb4_unicode_ci"
             } else {
                 ""
@@ -755,6 +758,24 @@ mod tests {
         settings.save(&paths).unwrap();
         assert!(Settings::load(&paths).1.is_none());
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn my_ini_suits_the_mariadb_being_started() {
+        // As in a switch, where the settings still name the version being left.
+        let paths = paths();
+        let settings = Settings::default();
+        paths.select(Selected {
+            mariadb: Some("10.6.21".into()),
+            ..Default::default()
+        });
+        let ini = render(MY_INI, &vars(&paths, &settings));
+        assert!(ini.contains("bind-address = 127.0.0.1\n"), "{ini}");
+        assert!(!ini.contains("character_set_collations"));
+
+        paths.select(Selected::default());
+        let ini = render(MY_INI, &vars(&paths, &settings));
+        assert!(ini.contains("character_set_collations = utf8mb4=utf8mb4_unicode_ci"));
     }
 
     #[test]
