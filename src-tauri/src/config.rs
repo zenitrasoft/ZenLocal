@@ -386,6 +386,7 @@ pub fn prepare(paths: &Paths, settings: &Settings, site_cert: bool) -> std::io::
         paths.root.join("data"),
         paths.logs(),
         paths.tmp().join("phpmyadmin"),
+        paths.tmp().join("mysql-files"),
         paths.root.join("vhosts"),
     ] {
         fs::create_dir_all(dir)?;
