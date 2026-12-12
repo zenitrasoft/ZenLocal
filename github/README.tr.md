@@ -5,7 +5,7 @@
 Windows için yerel PHP sunucusu. Apache, PHP ve MariaDB'yi tek bir küçük
 pencereden yönetirsiniz; elle düzenlemeniz gereken bir config dosyası yok.
 
-**[ZenLocal 1.0.0'ı indir](https://github.com/zenitrasoft/ZenLocal/releases/latest)**
+**[ZenLocal 1.0.1'i indir](https://github.com/zenitrasoft/ZenLocal/releases/latest)**
 (Windows 10 ve 11, 64 bit). Ücretsizdir, hesap açmanız gerekmez.
 
 Uygulamanın arayüzü İngilizce.
