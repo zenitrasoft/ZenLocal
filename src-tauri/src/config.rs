@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
-use std::fs;
+use std::fs::{self, File};
+use std::io::{ErrorKind, Write};
 use std::net::TcpListener;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -286,21 +287,39 @@ impl Settings {
         paths.root.join("zenlocal.json")
     }
 
-    pub fn load(paths: &Paths) -> Settings {
+    /// Falls back to the defaults, with a message for the user, when the file is there but
+    /// can't be used. Without one, a reset MariaDB version would look like a version nobody
+    /// uses, and removing it would take the real data.
+    pub fn load(paths: &Paths) -> (Settings, Option<String>) {
         let file = Self::file(paths);
-        let Ok(text) = fs::read_to_string(&file) else {
-            return Settings::default();
+        let error = match fs::read_to_string(&file) {
+            Err(e) if e.kind() == ErrorKind::NotFound => return (Settings::default(), None),
+            Err(e) => crate::io_text(e),
+            Ok(text) => match serde_json::from_str(&text) {
+                Ok(settings) => return (settings, None),
+                Err(e) => e.to_string(),
+            },
         };
-        serde_json::from_str(&text).unwrap_or_else(|_| {
-            let _ = fs::copy(&file, file.with_extension("json.bak"));
-            Settings::default()
-        })
+        let bak = file.with_extension("json.bak");
+        let mut message = format!(
+            "ZenLocal couldn't read its settings in {}: {error}\n\nIt started with the default \
+             settings.",
+            file.display()
+        );
+        if fs::copy(&file, &bak).is_ok() {
+            message.push_str(&format!(" The old file is saved as {}.", bak.display()));
+        }
+        (Settings::default(), Some(message))
     }
 
     pub fn save(&self, paths: &Paths) -> std::io::Result<()> {
         let file = Self::file(paths);
         let tmp = file.with_extension("json.tmp");
-        fs::write(&tmp, serde_json::to_string_pretty(self)?)?;
+        // Flushed before the rename, so a power cut can't leave an empty file behind.
+        let mut f = File::create(&tmp)?;
+        f.write_all(serde_json::to_string_pretty(self)?.as_bytes())?;
+        f.sync_all()?;
+        drop(f);
         fs::rename(&tmp, &file)
     }
 }
@@ -688,6 +707,29 @@ mod tests {
         assert!(conf.contains(&format!("DocumentRoot \"{}/public\"", slash(&laravel))));
         assert_eq!(conf.matches("SSLEngine on").count(), 2);
         let _ = fs::remove_dir_all(&www);
+    }
+
+    #[test]
+    fn unreadable_settings_are_kept_and_reported() {
+        let root = std::env::temp_dir().join("zenlocal-settings-test");
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let paths = Paths::new(PathBuf::new(), root.clone());
+        assert!(
+            Settings::load(&paths).1.is_none(),
+            "a missing file is a first start"
+        );
+
+        fs::write(root.join("zenlocal.json"), [0u8; 64]).unwrap();
+        let (settings, message) = Settings::load(&paths);
+        assert_eq!(settings.mariadb_version, None);
+        let message = message.unwrap();
+        assert!(message.contains("zenlocal.json.bak"), "{message}");
+        assert_eq!(fs::read(root.join("zenlocal.json.bak")).unwrap(), [0u8; 64]);
+
+        settings.save(&paths).unwrap();
+        assert!(Settings::load(&paths).1.is_none());
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]

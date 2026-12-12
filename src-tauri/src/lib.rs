@@ -1586,7 +1586,15 @@ fn open_app(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     });
     let stack = config::ascii_stack(app.path().resource_dir()?.join("stack"), &root);
     let paths = Paths::new(stack, root);
-    let mut settings = Settings::load(&paths);
+    let (mut settings, unreadable) = Settings::load(&paths);
+    if let Some(message) = unreadable {
+        std::thread::spawn(move || {
+            message_box(
+                &message,
+                windows_sys::Win32::UI::WindowsAndMessaging::MB_ICONWARNING,
+            )
+        });
+    }
     // A missing downloaded PHP falls back to the bundled one. MariaDB doesn't, because the
     // bundled datadir is stale and its backups would rotate out the real ones. It reports
     // the missing files when started instead.
