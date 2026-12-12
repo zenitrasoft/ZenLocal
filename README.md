@@ -47,7 +47,8 @@ when you open a project that has none yet.
 ## Backups
 
 While MariaDB runs, ZenLocal dumps every database once a day into
-`C:\ZenLocal\backups\<date>\<database>.sql` and keeps the last 10.
+`C:\ZenLocal\backups\<date>\<database>.sql`. It keeps the last 10, one a day
+for two weeks, and the last backup of a database that has been deleted.
 **Backups** in the panel lists them, takes one on demand and restores a
 single database or all of them. A restore backs up the current state first.
 

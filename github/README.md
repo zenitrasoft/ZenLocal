@@ -70,7 +70,8 @@ Host `127.0.0.1`, port `3306`, user `root`, no password. phpMyAdmin and
 Adminer open from the panel.
 
 While MariaDB is running, every database is backed up once a day. The last 10
-backups are kept, and any of them can be restored from the backups window. The
+backups are kept, one a day for two weeks, and the last backup of a database
+that has been deleted. Any of them can be restored from the backups window. The
 same window imports `.sql` files of any size; a new name creates the database,
 and everything is backed up before the import runs.
 

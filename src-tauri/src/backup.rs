@@ -16,6 +16,10 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 pub const KEEP: usize = 10;
 
+/// On top of the newest KEEP, the newest backup of each of the last this many days stays,
+/// so a busy day of imports and restores can't push out the daily history.
+const DAYS: i64 = 14;
+
 pub const DAILY: Duration = Duration::from_secs(20 * 60 * 60);
 
 const SYSTEM_DATABASES: [&str; 4] = ["information_schema", "mysql", "performance_schema", "sys"];
@@ -279,14 +283,14 @@ pub fn list(paths: &Paths) -> Vec<Backup> {
         .into_iter()
         .map(|name| {
             let folder = dir(paths).join(&name);
-            let mut databases = Vec::new();
-            let mut size = 0;
-            for entry in fs::read_dir(&folder).into_iter().flatten().flatten() {
-                if let Some(db) = db_name(&entry.file_name().to_string_lossy()) {
-                    databases.push(db);
-                    size += entry.metadata().map(|m| m.len()).unwrap_or(0);
-                }
-            }
+            let mut databases = list_databases(&folder);
+            let size = fs::read_dir(&folder)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .filter(|e| e.file_name().to_string_lossy().ends_with(".sql"))
+                .map(|e| e.metadata().map_or(0, |m| m.len()))
+                .sum();
             databases.sort_by_key(|d| d.to_lowercase());
             Backup {
                 label: label(&name),
@@ -329,9 +333,54 @@ pub fn due(paths: &Paths) -> bool {
 }
 
 pub fn prune(paths: &Paths) {
-    for name in names(paths).into_iter().skip(KEEP) {
+    // Without the list, a backup could hold the last copy of a deleted database.
+    let Ok(live) = databases(paths) else {
+        return;
+    };
+    let names = names(paths);
+    let today = chrono::Local::now().date_naive();
+    let contents = |name: &str| list_databases(&dir(paths).join(name));
+    for name in to_prune(&names, contents, &live, today) {
         let _ = fs::remove_dir_all(dir(paths).join(name));
     }
+}
+
+/// `names` is newest first. The newest backup that has a database which no longer exists
+/// is that database's only copy, so it stays.
+fn to_prune(
+    names: &[String],
+    contents: impl Fn(&str) -> Vec<String>,
+    live: &[String],
+    today: chrono::NaiveDate,
+) -> Vec<String> {
+    let mut days = std::collections::HashSet::new();
+    let mut gone = std::collections::HashSet::new();
+    let mut drop = Vec::new();
+    for (i, name) in names.iter().enumerate() {
+        let mut keep = i < KEEP;
+        if let Some(day) = taken(name).map(|t| t.date()) {
+            keep |= (today - day).num_days() < DAYS && days.insert(day);
+        }
+        for db in contents(name) {
+            let db = db.to_lowercase();
+            if !live.iter().any(|l| l.to_lowercase() == db) {
+                keep |= gone.insert(db);
+            }
+        }
+        if !keep {
+            drop.push(name.clone());
+        }
+    }
+    drop
+}
+
+fn list_databases(folder: &Path) -> Vec<String> {
+    fs::read_dir(folder)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| db_name(&e.file_name().to_string_lossy()))
+        .collect()
 }
 
 fn file(paths: &Paths, backup: &str, db: &str) -> Result<PathBuf, String> {
@@ -495,20 +544,44 @@ mod tests {
     }
 
     #[test]
-    fn prune_keeps_the_newest() {
+    fn prune_keeps_recent_days_and_last_copies() {
+        let day = |d: u32| chrono::NaiveDate::from_ymd_opt(2026, 12, d).unwrap();
+        // Twelve backups on the 30th from imports and restores, one a day before that.
+        let mut names: Vec<String> = (0..12)
+            .map(|h| format!("2026-12-30_{:02}-00-00", 20 - h))
+            .collect();
+        names.extend((1..=29).rev().map(|d| format!("2026-12-{d:02}_10-00-00")));
+        let contents = |name: &str| -> Vec<String> {
+            if name == "2026-12-05_10-00-00" || name == "2026-12-04_10-00-00" {
+                vec!["shop".into(), "Old".into()]
+            } else {
+                vec!["shop".into()]
+            }
+        };
+        let live = vec!["shop".to_string()];
+
+        let dropped = to_prune(&names, contents, &live, day(30));
+
+        let kept: Vec<&String> = names.iter().filter(|n| !dropped.contains(n)).collect();
+        assert_eq!(kept.len(), KEEP + 13 + 1, "{kept:?}");
+        assert_eq!(kept[KEEP], "2026-12-29_10-00-00");
+        assert!(kept.contains(&&"2026-12-17_10-00-00".to_string()));
+        assert!(dropped.contains(&"2026-12-16_10-00-00".to_string()));
+        assert!(
+            kept.contains(&&"2026-12-05_10-00-00".to_string()),
+            "last copy of Old"
+        );
+        assert!(dropped.contains(&"2026-12-04_10-00-00".to_string()));
+    }
+
+    #[test]
+    fn prune_without_mariadb_keeps_everything() {
         let paths = temp_paths("zenlocal-prune-test");
         for day in 1..=13 {
             fs::create_dir_all(dir(&paths).join(format!("2026-12-{day:02}_10-00-00"))).unwrap();
         }
-        fs::create_dir_all(dir(&paths).join("my own folder")).unwrap();
-
         prune(&paths);
-
-        let left = names(&paths);
-        assert_eq!(left.len(), KEEP);
-        assert_eq!(left[0], "2026-12-13_10-00-00");
-        assert_eq!(left[KEEP - 1], "2026-12-04_10-00-00");
-        assert!(dir(&paths).join("my own folder").exists());
+        assert_eq!(names(&paths).len(), 13);
         let _ = fs::remove_dir_all(&paths.root);
     }
 

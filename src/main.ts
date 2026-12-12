@@ -1509,7 +1509,7 @@ removeDialog.querySelector('form')!.addEventListener('submit', async (e) => {
   });
   if (!problem) {
     notice = withDatabase
-      ? `${name} is in the Recycle Bin and its database is deleted. Backups has a copy of the database.`
+      ? `${name} is in the Recycle Bin and its database is deleted. The backup taken first stays in Backups.`
       : `${name} is in the Recycle Bin.`;
     render();
   }

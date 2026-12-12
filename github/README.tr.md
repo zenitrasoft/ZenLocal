@@ -67,7 +67,8 @@ Host `127.0.0.1`, port `3306`, kullanıcı `root`, şifre boş. phpMyAdmin ve
 Adminer'ı panelden açabilirsiniz.
 
 MariaDB çalıştığı sürece bütün veritabanları günde bir kez yedeklenir. Son 10
-yedek saklanır ve herhangi biri yedekler penceresinden geri yüklenebilir. Aynı
+yedek, iki hafta boyunca günde bir yedek ve silinmiş bir veritabanının son
+yedeği saklanır. Herhangi biri yedekler penceresinden geri yüklenebilir. Aynı
 pencereden her boyutta `.sql` dosyasını içe aktarabilirsiniz; yeni bir ad
 girerseniz veritabanı oluşturulur, içe aktarmadan önce de her şey yedeklenir.
 
