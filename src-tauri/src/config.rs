@@ -506,11 +506,14 @@ fn vars(paths: &Paths, settings: &Settings) -> Vec<(&'static str, String)> {
     };
     let mut vars = vec![
         ("{root}", slash(&paths.root)),
+        ("{root_pattern}", as_pattern(&slash(&paths.root))),
         ("{stack}", slash(&paths.stack)),
+        ("{stack_pattern}", as_pattern(&slash(&paths.stack))),
         ("{apache}", slash(&paths.apache())),
         ("{php}", slash(&paths.php())),
         ("{mariadb}", slash(&paths.mariadb())),
         ("{www}", slash(&www)),
+        ("{www_pattern}", as_pattern(&slash(&www))),
         ("{conf}", slash(&paths.conf())),
         ("{data}", slash(&paths.data())),
         ("{logs}", slash(&paths.logs())),
@@ -654,13 +657,14 @@ fn shared_projects(www: &Path, conf: &Path, settings: &Settings) -> String {
             Some(sub) => slash(&dir.join(sub)),
             None => slash(&dir),
         };
+        let pattern = as_pattern(&dir);
         conf.push_str(&format!(
             r#"
 # {name}, shared with other devices on the network from the panel.
 Listen 0.0.0.0:{port}
 <VirtualHost *:{port}>
     DocumentRoot "{dir}"
-    <Directory "{dir}">
+    <Directory "{pattern}">
         Options FollowSymLinks
         AllowOverride All
         Require ip 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 169.254.0.0/16 127.0.0.1
@@ -674,6 +678,13 @@ Listen 0.0.0.0:{port}
         ));
     }
     conf
+}
+
+/// `<Directory>` and `Include` take a path with a [...] pair in it for a pattern, which then
+/// no longer matches the folder. `?` matches the bracket, and Windows names can't hold `?`
+/// or `*`.
+fn as_pattern(path: &str) -> String {
+    path.replace(['[', ']'], "?")
 }
 
 fn render(tpl: &str, vars: &[(&str, String)]) -> String {

@@ -530,7 +530,8 @@ mod tests {
     #[ignore = "starts the servers from `npm run fetch-stack` on ports 8081 and 3317"]
     fn servers_start_and_serve_pages() {
         // A root of its own, so it can't clash with a running ZenLocal over C:\ZenLocal\data.
-        let root = std::env::temp_dir().join("zenlocal-test");
+        // Brackets turn a <Directory> path into a pattern.
+        let root = std::env::temp_dir().join("zenlocal-test [1]");
         let _ = fs::remove_dir_all(&root);
         let paths = Paths::new(
             PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../stack"),
