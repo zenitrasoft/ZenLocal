@@ -4,16 +4,17 @@
 
 ; Removing the ZenLocal CA from the user's Root store makes Windows show a
 ; prompt. By the time "Also delete C:\ZenLocal" is handled, the app and servers
-; are closed, so no database files are held open. The stack junction (used for
-; a non-ASCII install path) is removed first so that RMDir /r can't follow it.
+; are closed, so no database files are held open.
+; RMDir /r walks into junctions and symlinks, so a project linked into www from
+; D:\code would be deleted at its real location. rd /s only removes the link.
 !macro NSIS_HOOK_POSTUNINSTALL
   ${If} $UpdateMode <> 1
   ${AndIf} $EXEDIR != $INSTDIR
     nsExec::Exec '"$SYSDIR\certutil.exe" -user -delstore Root "ZenLocal Development CA"'
     Pop $0
     ${If} $DeleteAppDataCheckboxState = 1
-      RMDir "C:\ZenLocal\stack"
-      RMDir /r "C:\ZenLocal"
+      nsExec::Exec '"$SYSDIR\cmd.exe" /c rd /s /q "C:\ZenLocal"'
+      Pop $0
     ${EndIf}
   ${EndIf}
 !macroend
