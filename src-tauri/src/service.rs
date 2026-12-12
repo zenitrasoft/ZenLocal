@@ -569,7 +569,7 @@ mod tests {
 
     #[test]
     #[ignore = "needs Apache and PHP from `npm run fetch-stack`"]
-    fn shared_projects_keep_dot_files_hidden() {
+    fn a_shared_project_answers_its_address_only() {
         // A dot folder above the project mustn't hide the whole project, and the rest has to
         // be escaped in a regex.
         let root = std::env::temp_dir().join(".zenlocal-share [1] (x)");
@@ -588,6 +588,19 @@ mod tests {
         fs::write(site.join("index.php"), "<?php echo 'shared ok';").unwrap();
         fs::write(site.join(".env"), "APP_KEY=secret").unwrap();
         fs::write(site.join(".git").join("config"), "secret").unwrap();
+        // A project's own rules can't open what ZenLocal closes, and still close what it opens.
+        for (dir, rule, page) in [
+            ("open", "Require all granted", "open ok"),
+            ("private", "Require all denied", "secret"),
+        ] {
+            fs::create_dir_all(site.join(dir)).unwrap();
+            fs::write(site.join(dir).join(".htaccess"), rule).unwrap();
+            fs::write(
+                site.join(dir).join("index.php"),
+                format!("<?php echo '{page}';"),
+            )
+            .unwrap();
+        }
         // Windows also opens files by their 8.3 names, which don't start with a dot.
         assert!(
             site.join("ENV~1").exists(),
@@ -603,27 +616,35 @@ mod tests {
 
         let mut services = Services::default();
         services.start(Service::Apache, &paths, &settings).unwrap();
-        let paths_tried = [
-            "/",
-            "/.env",
-            "/ENV~1",
-            "/env~1",
-            "/.git/config",
-            "/GIT~1/config",
+        let ip = "192.168.1.10:8185";
+        // Some(text) is a page that must come through, None a request that must get 403.
+        let tried = [
+            (ip, "/", Some("shared ok")),
+            ("localhost:8185", "/", Some("shared ok")),
+            (ip, "/open/", Some("open ok")),
+            (ip, "/private/", None),
+            (ip, "/.env", None),
+            (ip, "/ENV~1", None),
+            (ip, "/env~1", None),
+            (ip, "/.git/config", None),
+            (ip, "/GIT~1/config", None),
+            // A name of the attacker's that resolves to this PC, as in DNS rebinding.
+            ("evil.example:8185", "/", None),
+            ("192.168.1.10.evil.example:8185", "/", None),
+            ("evil.example:8185", "/open/", None),
         ];
         let pages = std::panic::catch_unwind(|| {
-            paths_tried.map(|path| (path, get(8185, "192.168.1.10:8185", path)))
+            tried.map(|(host, path, want)| (host, path, want, get(8185, host, path)))
         });
         services.stop_all(&paths);
 
-        for (path, page) in pages.unwrap() {
-            if path == "/" {
-                assert!(page.contains("shared ok"), "{page}");
-            } else {
-                assert!(
-                    page.contains(" 403 ") && !page.contains("secret"),
-                    "{path}: {page}"
-                );
+        for (host, path, want, page) in pages.unwrap() {
+            match want {
+                Some(text) => assert!(page.contains(text), "{host}{path}: {page}"),
+                None => assert!(
+                    page.contains(" 403 ") && !page.contains("secret") && !page.contains(" ok"),
+                    "{host}{path}: {page}"
+                ),
             }
         }
         let _ = fs::remove_dir_all(&root);

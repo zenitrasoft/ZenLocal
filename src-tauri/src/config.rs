@@ -682,6 +682,13 @@ Listen 0.0.0.0:{port}
         Require all denied
     </DirectoryMatch>
     php_admin_value auto_prepend_file "{prepend}"
+    # Only the IP address the panel shows. Any other name pointed at this PC is a web page
+    # reaching in through the browser (DNS rebinding). Added to the project's .htaccess
+    # rules, which can't lift it and keep what they close.
+    <Location />
+        AuthMerging And
+        Require expr "req('Host') =~ /^(\d+\.\d+\.\d+\.\d+|localhost)(:\d+)?$/i"
+    </Location>
     <LocationMatch "^/(phpmyadmin|adminer)(/|$)|/\.">
         Require all denied
     </LocationMatch>
