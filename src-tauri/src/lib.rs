@@ -1268,9 +1268,11 @@ async fn open(target: String, app: AppHandle, state: State<'_, AppState>) -> Res
             .open_url(RELEASES_URL, None::<&str>)
             .map_err(|e| e.to_string()),
         "phpmyadmin" => url("phpmyadmin/"),
-        "mail" => opener
-            .open_url(mail::inbox_url(), None::<&str>)
-            .map_err(|e| e.to_string()),
+        "mail" => mail_ready(&state).and_then(|()| {
+            opener
+                .open_url(mail::inbox_url(), None::<&str>)
+                .map_err(|e| e.to_string())
+        }),
         "adminer" => url("adminer/?username=root"),
         "www" => file(&state.www()),
         "root" => file(&paths.root),

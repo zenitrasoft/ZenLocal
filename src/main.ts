@@ -239,6 +239,8 @@ function renderHero(s: Status) {
   openMail.hidden = s.mail === null && !s.mail_problem;
   openMail.classList.toggle('failed', !!s.mail_problem);
   openMail.title = s.mail_problem ?? mailTitle;
+  // The browser would show whatever holds the port instead.
+  $('[data-open="mail"]').toggleAttribute('disabled', !!s.mail_problem);
   $('#mail-count').textContent = s.mail_problem ? '!' : s.mail ? String(s.mail) : '';
 
   const bar = $('#progress');
