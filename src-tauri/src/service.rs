@@ -603,6 +603,14 @@ mod tests {
         )
         .unwrap();
 
+        // A vhost of the user's for a name the wildcard would otherwise take.
+        fs::create_dir_all(root.join("vhosts")).unwrap();
+        let api = format!(
+            "<VirtualHost *:8081>\n    ServerName api.localhost\n    DocumentRoot \"{}/www/blog\"\n</VirtualHost>\n",
+            root.display().to_string().replace('\\', "/")
+        );
+        fs::write(root.join("vhosts").join("api.conf"), api).unwrap();
+
         services.start(Service::Mariadb, &paths, &settings).unwrap();
         services.start(Service::Apache, &paths, &settings).unwrap();
         let apache_v6 =
@@ -630,6 +638,7 @@ mod tests {
             ("localhost", "/blog/", "blog root="),
             ("blog.localhost", "/", blog.as_str()),
             ("blog.test", "/", blog.as_str()),
+            ("api.localhost", "/", blog.as_str()),
             ("my.shop.test", "/", shop.as_str()),
             ("mailer.localhost", "/", "mail sent"),
             ("dbcheck.localhost", "/", "db port 3317"),

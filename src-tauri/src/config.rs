@@ -13,6 +13,7 @@ const HTTPD_CONF: &str = include_str!("../templates/httpd.conf");
 const PHP_INI: &str = include_str!("../templates/php.ini");
 const MY_INI: &str = include_str!("../templates/my.ini");
 const SSL_CONF: &str = include_str!("../templates/ssl.conf");
+const SSL_VHOSTS: &str = include_str!("../templates/ssl_vhosts.conf");
 
 /// `stack` holds the bundled binaries and is read-only. Everything the user creates
 /// (sites, databases, logs) lives under `root`.
@@ -587,12 +588,13 @@ fn vars(paths: &Paths, settings: &Settings) -> Vec<(&'static str, String)> {
         ("{crl_url}", crate::ssl::CRL_URL_PATH.to_string()),
     ];
     // ssl.conf has placeholders of its own, so it has to be rendered before it goes in.
-    let ssl = if settings.https {
-        render(SSL_CONF, &vars)
+    let (ssl, ssl_vhosts) = if settings.https {
+        (render(SSL_CONF, &vars), render(SSL_VHOSTS, &vars))
     } else {
-        String::new()
+        Default::default()
     };
     vars.push(("{ssl}", ssl));
+    vars.push(("{ssl_vhosts}", ssl_vhosts));
     vars.push(("{shared}", shared_projects(&www, &paths.conf(), settings)));
     vars
 }
