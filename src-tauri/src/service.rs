@@ -560,6 +560,21 @@ mod tests {
             fs::write(public.join("index.php"), php).unwrap();
         }
         fs::write(root.join("www").join("laravel").join("artisan"), "").unwrap();
+        // Windows tries ::1 first for localhost, and a refused connect there takes 2 s.
+        let local = root.join("www").join("local");
+        fs::create_dir_all(&local).unwrap();
+        fs::write(
+            local.join("index.php"),
+            "<?php $t = microtime(true); new mysqli('localhost', 'root', '', '', 3317); $s = microtime(true) - $t; echo $s < 1 ? 'localhost db fast' : \"localhost db took $s s\";",
+        )
+        .unwrap();
+        let files = root.join("www").join("files");
+        fs::create_dir_all(&files).unwrap();
+        fs::write(
+            files.join("index.php"),
+            "<?php $db = new mysqli('127.0.0.1', 'root', ''); echo 'files in ', $db->query('SELECT @@secure_file_priv')->fetch_row()[0];",
+        )
+        .unwrap();
         // No port given, so this only works if php.ini sets mysqli.default_port.
         let dbcheck = root.join("www").join("dbcheck");
         fs::create_dir_all(&dbcheck).unwrap();
@@ -590,6 +605,8 @@ mod tests {
 
         services.start(Service::Mariadb, &paths, &settings).unwrap();
         services.start(Service::Apache, &paths, &settings).unwrap();
+        let apache_v6 =
+            !crate::config::ipv6_loopback() || TcpStream::connect(("::1", 8081)).is_ok();
         let web_roots = (
             services.serves_web_root("Laravel"),
             services.serves_web_root("legacy"),
@@ -619,6 +636,8 @@ mod tests {
             ("laravel.localhost", "/", laravel.as_str()),
             ("laravel.test", "/", laravel.as_str()),
             ("legacy.localhost", "/", legacy.as_str()),
+            ("files.localhost", "/", "mysql-files"),
+            ("local.localhost", "/", "localhost db fast"),
         ];
         let responses: Vec<String> = pages
             .iter()
@@ -642,6 +661,7 @@ mod tests {
             );
         }
         assert_eq!(unread, Some(1), "Mailpit should have caught the mail");
+        assert!(apache_v6, "Apache listens on ::1 too");
         assert_eq!(web_roots, (true, false));
         assert!(
             log.contains("Shutdown complete"),
