@@ -32,3 +32,23 @@
     ${EndIf}
   ${EndIf}
 !macroend
+
+; Apache and PHP need the Visual C++ runtime, which isn't part of Windows, and
+; one at least as new as the MSVC that built them. fetch-stack.mjs fails when the
+; stack needs a newer one than this. The redistributable installs machine-wide
+; and asks for UAC, so it only runs when the runtime is missing or older.
+!define VC_RUNTIME_MINOR 52
+!macro NSIS_HOOK_POSTINSTALL
+  ReadRegDWORD $0 HKLM64 "SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\x64" "Installed"
+  ReadRegDWORD $1 HKLM64 "SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\x64" "Minor"
+  ${If} $0 <> 1
+  ${OrIf} $1 < ${VC_RUNTIME_MINOR}
+    DetailPrint "Installing the Microsoft Visual C++ Redistributable..."
+    nsExec::ExecToLog '"$SYSDIR\curl.exe" -fsSL --retry 2 -o "$TEMP\vc_redist.x64.exe" https://aka.ms/vc14/vc_redist.x64.exe'
+    Pop $0
+    ${If} $0 = 0
+      ExecWait '"$TEMP\vc_redist.x64.exe" /install /quiet /norestart'
+    ${EndIf}
+    Delete "$TEMP\vc_redist.x64.exe"
+  ${EndIf}
+!macroend
