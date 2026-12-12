@@ -36,7 +36,9 @@
     "copyright": "© 2026 ZenitraSoft",
     "shortDescription": "Local Apache, PHP and MariaDB server",
     "resources": {
-      "../stack/": "stack/"
+      "../stack/": "stack/",
+      "../LICENSE": "LICENSE.txt",
+      "../THIRD-PARTY-NOTICES.txt": "THIRD-PARTY-NOTICES.txt"
     },
     "icon": [
       "icons/32x32.png",

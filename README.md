@@ -105,4 +105,6 @@ ZenitraSoft and are not covered by the license.
 
 The bundled servers keep their own licenses: Apache License 2.0 (Apache), PHP
 License (PHP), GPL v2 (MariaDB, phpMyAdmin), Apache 2.0 / GPL v2 (Adminer),
-MIT (Composer, Mailpit).
+MIT (Composer, Mailpit). [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt) lists them
+with their sources, and the licenses of the libraries ZenLocal is built from. It
+is written by `npm run notices` and installed next to ZenLocal.exe.

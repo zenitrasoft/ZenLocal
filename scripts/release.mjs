@@ -72,6 +72,8 @@ async function build() {
     key = readFileSync(file, 'utf8').trim();
   }
   if (!existsSync(join(root, 'stack', 'versions.json'))) fail('stack\\ is missing, run npm run fetch-stack first.');
+  const notices = spawnSync('node', [join(root, 'scripts', 'notices.mjs'), '--check'], { stdio: 'inherit' });
+  if (notices.status !== 0) process.exit(1);
 
   const password =
     process.env.TAURI_SIGNING_PRIVATE_KEY_PASSWORD ?? (await askHidden('Updater key password: '));
