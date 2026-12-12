@@ -1639,6 +1639,14 @@ fn open_app(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
 }
 
 pub fn run() {
+    // The servers inherit this. Without it a missing DLL, usually the Visual C++ runtime,
+    // opens a system dialog and the server waits on it instead of exiting, so the start
+    // looks fine and the panel can't say what went wrong.
+    unsafe {
+        windows_sys::Win32::System::Diagnostics::Debug::SetErrorMode(
+            windows_sys::Win32::System::Diagnostics::Debug::SEM_FAILCRITICALERRORS,
+        );
+    }
     // hosts::sync relaunches the exe elevated with this argument to write the hosts file.
     let args: Vec<String> = std::env::args().collect();
     if args.get(1).map(String::as_str) == Some(hosts::WRITE_ARG) {

@@ -88,6 +88,7 @@ pub fn mariadb_missing(paths: &Paths) -> Option<StartError> {
 pub struct Services {
     running: HashMap<Service, Child>,
     crashed: HashSet<Service>,
+    exit_codes: HashMap<Service, i32>,
     mailpit: Option<Child>,
 }
 
@@ -96,7 +97,10 @@ impl Services {
         match self.running.get_mut(&svc) {
             Some(child) => match child.try_wait() {
                 Ok(None) => true,
-                _ => {
+                status => {
+                    if let Some(code) = status.ok().flatten().and_then(|s| s.code()) {
+                        self.exit_codes.insert(svc, code);
+                    }
                     self.running.remove(&svc);
                     self.crashed.insert(svc);
                     false
@@ -173,6 +177,7 @@ impl Services {
         }
         .map_err(|e| StartError::new(svc, e))?;
         crate::procs::tie(&child);
+        self.exit_codes.remove(&svc);
         self.running.insert(svc, child);
 
         // A config error usually makes the server exit within 1.5 s. Catching that here
@@ -181,7 +186,7 @@ impl Services {
         while Instant::now() < deadline {
             if !self.is_running(svc) {
                 self.crashed.remove(&svc);
-                return Err(stopped_right_away(svc, paths));
+                return Err(stopped_right_away(svc, paths, self.exit_codes.remove(&svc)));
             }
             thread::sleep(Duration::from_millis(100));
         }
@@ -192,7 +197,7 @@ impl Services {
             while !mariadb_answers(paths) && Instant::now() < deadline {
                 if !self.is_running(svc) {
                     self.crashed.remove(&svc);
-                    return Err(stopped_right_away(svc, paths));
+                    return Err(stopped_right_away(svc, paths, self.exit_codes.remove(&svc)));
                 }
                 thread::sleep(Duration::from_millis(200));
             }
@@ -244,7 +249,30 @@ impl Services {
     }
 }
 
-fn stopped_right_away(svc: Service, paths: &Paths) -> StartError {
+/// Apache and PHP need the Visual C++ runtime, which isn't part of Windows. When it is
+/// missing, or older than the one they were built with, the loader ends them with one of
+/// these codes before they can log anything.
+pub fn runtime_missing(program: &str, code: Option<i32>) -> Option<String> {
+    use windows_sys::Win32::Foundation::{STATUS_DLL_NOT_FOUND, STATUS_ENTRYPOINT_NOT_FOUND};
+    matches!(
+        code,
+        Some(STATUS_DLL_NOT_FOUND | STATUS_ENTRYPOINT_NOT_FOUND)
+    )
+    .then(|| {
+        format!(
+            "{program} couldn't load a DLL it needs. That is almost always the Microsoft Visual \
+             C++ Redistributable (x64), missing or out of date. Install it from \
+             https://aka.ms/vc14/vc_redist.x64.exe and try again."
+        )
+    })
+}
+
+fn stopped_right_away(svc: Service, paths: &Paths, code: Option<i32>) -> StartError {
+    if svc == Service::Apache {
+        if let Some(message) = runtime_missing("Apache", code) {
+            return StartError::new(svc, message);
+        }
+    }
     let log = match svc {
         Service::Apache => last_lines(&paths.logs().join("apache_startup.log"), 3)
             .or_else(|| last_lines(&paths.logs().join("apache_error.log"), 3)),
@@ -456,6 +484,35 @@ mod tests {
 
         drop(listener);
         assert!(port_owner(port).is_none());
+    }
+
+    #[test]
+    #[ignore = "needs Apache from `npm run fetch-stack`"]
+    fn missing_dll_names_the_runtime() {
+        // What run() sets. Without it the loader's dialog would hold the test.
+        unsafe {
+            windows_sys::Win32::System::Diagnostics::Debug::SetErrorMode(
+                windows_sys::Win32::System::Diagnostics::Debug::SEM_FAILCRITICALERRORS,
+            );
+        }
+        let dir = std::env::temp_dir().join("zenlocal-dll-test");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let httpd = dir.join("httpd.exe");
+        fs::copy(
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../stack/apache/bin/httpd.exe"),
+            &httpd,
+        )
+        .unwrap();
+
+        let status = Command::new(&httpd).arg("-v").status().unwrap();
+
+        assert!(
+            runtime_missing("Apache", status.code()).is_some(),
+            "{status}"
+        );
+        assert!(runtime_missing("Apache", Some(1)).is_none());
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

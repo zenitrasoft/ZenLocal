@@ -239,6 +239,9 @@ pub fn check_php(paths: &Paths, settings: &Settings) -> Result<(), String> {
         .output();
     let _ = fs::remove_file(&ini);
     let out = out.map_err(crate::io_text)?;
+    if let Some(message) = crate::service::runtime_missing("PHP", out.status.code()) {
+        return Err(message);
+    }
     let text = String::from_utf8_lossy(&out.stdout) + String::from_utf8_lossy(&out.stderr);
     let Some(line) = text.lines().map(str::trim).find(|l| !l.is_empty()) else {
         return Ok(());
