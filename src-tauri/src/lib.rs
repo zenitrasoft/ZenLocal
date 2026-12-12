@@ -1621,6 +1621,18 @@ fn couldnt_start(error: &str) -> ! {
 /// and without a console nobody would see the message.
 fn open_app(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let root = PathBuf::from(r"C:\ZenLocal");
+    // acl::restrict leaves other accounts out, and each piece below would fail on its own
+    // with a message that doesn't say why.
+    if fs::read_dir(&root).is_err_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied) {
+        use windows_sys::Win32::UI::WindowsAndMessaging::MB_ICONERROR;
+        message_box(
+            "C:\\ZenLocal belongs to another Windows account on this PC, and only that \
+             account can open it.\n\nZenLocal keeps its servers, projects and databases \
+             there, so it works for one account per PC. Sign in with that account to use it.",
+            MB_ICONERROR,
+        );
+        std::process::exit(1);
+    }
     // On a thread because the first run after an update re-ACLs every file under www.
     let locked = root.clone();
     std::thread::spawn(move || {
