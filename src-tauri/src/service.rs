@@ -485,6 +485,76 @@ mod tests {
         body
     }
 
+    /// Streams `size` zero bytes as a multipart file upload, so nothing that big touches disk
+    /// on this side.
+    fn upload(port: u16, host: &str, size: u64) -> String {
+        let boundary = "zenlocal-upload";
+        let head = format!(
+            "--{boundary}\r\nContent-Disposition: form-data; name=\"f\"; filename=\"big.bin\"\r\n\
+             Content-Type: application/octet-stream\r\n\r\n"
+        );
+        let tail = format!("\r\n--{boundary}--\r\n");
+        let length = head.len() as u64 + size + tail.len() as u64;
+        let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        write!(
+            s,
+            "POST / HTTP/1.0\r\nHost: {host}\r\nContent-Type: multipart/form-data; \
+             boundary={boundary}\r\nContent-Length: {length}\r\n\r\n{head}"
+        )
+        .unwrap();
+        let chunk = vec![0u8; 1 << 20];
+        let mut left = size;
+        // Apache answers a body over its limit right away and closes the connection.
+        while left > 0 {
+            let n = left.min(chunk.len() as u64) as usize;
+            if s.write_all(&chunk[..n]).is_err() {
+                break;
+            }
+            left -= n as u64;
+        }
+        let _ = s.write_all(tail.as_bytes());
+        let mut response = String::new();
+        let _ = s.read_to_string(&mut response);
+        response
+    }
+
+    #[test]
+    #[ignore = "needs Apache and PHP from `npm run fetch-stack`, and PHP writes 1.1 GB to a temp file"]
+    fn uploads_over_a_gibibyte_reach_php() {
+        let root = std::env::temp_dir().join("zenlocal-upload-test");
+        let _ = fs::remove_dir_all(&root);
+        let paths = Paths::new(
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../stack"),
+            root.clone(),
+        );
+        let mut settings = Settings {
+            http_port: 8083,
+            ..Default::default()
+        };
+        settings.php.upload_mb = 2048;
+        let site = root.join("www").join("up");
+        fs::create_dir_all(&site).unwrap();
+        fs::write(
+            site.join("index.php"),
+            "<?php $f = $_FILES['f'] ?? null; echo $f ? \"error {$f['error']} size {$f['size']}\" : 'no file';",
+        )
+        .unwrap();
+        // Over the 1 GiB that LimitRequestBody defaults to since Apache 2.4.54.
+        let size = 1100 * 1024 * 1024;
+
+        let mut services = Services::default();
+        services.start(Service::Apache, &paths, &settings).unwrap();
+        let response = std::panic::catch_unwind(|| upload(8083, "up.localhost", size));
+        services.stop_all(&paths);
+
+        let response = response.unwrap();
+        assert!(
+            response.contains(&format!("error 0 size {size}")),
+            "{response}"
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
+
     #[test]
     fn port_owner_names_the_process() {
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
