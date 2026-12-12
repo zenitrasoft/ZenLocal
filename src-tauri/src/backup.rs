@@ -2,7 +2,7 @@
 //! for .sql files too large for phpMyAdmin's upload.
 
 use std::fs::{self, File};
-use std::io::{Read, Write};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -51,7 +51,13 @@ pub(crate) fn client(paths: &Paths, exe: &str) -> Command {
 pub(crate) fn run(mut cmd: Command) -> Result<String, String> {
     let out = cmd.output().map_err(crate::io_text)?;
     if !out.status.success() {
-        return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+        // The client warns about this on every passwordless login over TCP.
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        let lines: Vec<&str> = stderr
+            .lines()
+            .filter(|l| !l.starts_with("WARNING: option --ssl-verify-server-cert"))
+            .collect();
+        return Err(lines.join("\n").trim().to_string());
     }
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
@@ -72,8 +78,114 @@ pub fn databases(paths: &Paths) -> Result<Vec<String>, String> {
         .collect())
 }
 
-/// Returns the new backup's folder name, or `None` when there is nothing to back up.
-pub fn create(paths: &Paths) -> Result<Option<String>, String> {
+/// Database names can hold characters a Windows file name can't, and con or nul.x would be a
+/// device. Those characters become @ and four hex digits, like in MariaDB's own folders.
+fn file_name(db: &str) -> String {
+    const DEVICES: [&str; 22] = [
+        "con", "prn", "aux", "nul", "com1", "com2", "com3", "com4", "com5", "com6", "com7", "com8",
+        "com9", "lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9",
+    ];
+    let base = db.split('.').next().unwrap_or_default().trim_end();
+    let device = DEVICES.contains(&base.to_lowercase().as_str());
+    let mut name = String::new();
+    for (i, c) in db.chars().enumerate() {
+        if "<>:\"/\\|?*@".contains(c) || c.is_control() || (i == 0 && device) {
+            name.push_str(&format!("@{:04x}", c as u32));
+        } else {
+            name.push(c);
+        }
+    }
+    name + ".sql"
+}
+
+fn db_name(file_name: &str) -> Option<String> {
+    let stem = file_name.strip_suffix(".sql")?;
+    let mut name = String::new();
+    let mut rest = stem;
+    while let Some(at) = rest.find('@') {
+        name.push_str(&rest[..at]);
+        let code = rest.get(at + 1..at + 5);
+        match code
+            .and_then(|h| u32::from_str_radix(h, 16).ok())
+            .and_then(char::from_u32)
+        {
+            Some(c) => {
+                name.push(c);
+                rest = &rest[at + 5..];
+            }
+            None => {
+                name.push('@');
+                rest = &rest[at + 1..];
+            }
+        }
+    }
+    name.push_str(rest);
+    Some(name)
+}
+
+/// mariadb-dump writes this last, so a dump without it stopped partway.
+fn finished(dump: &Path) -> bool {
+    let Ok(mut f) = File::open(dump) else {
+        return false;
+    };
+    let mut tail = Vec::new();
+    f.seek(SeekFrom::End(-256))
+        .or_else(|_| f.seek(SeekFrom::Start(0)))
+        .is_ok()
+        && f.read_to_end(&mut tail).is_ok()
+        && String::from_utf8_lossy(&tail).contains("-- Dump completed")
+}
+
+#[derive(Debug, Default)]
+pub struct Created {
+    /// None when there are no databases or none of them could be dumped.
+    pub name: Option<String>,
+    /// Databases left out because their dump stopped partway.
+    pub missing: Vec<String>,
+    /// mariadb-dump's first error for each database that had one. --force carries a dump on
+    /// past a broken view or table, so most of these are in the backup, minus that object.
+    pub errors: Vec<(String, String)>,
+}
+
+impl Created {
+    /// For the panel, None when everything was backed up.
+    pub fn problem(&self) -> Option<String> {
+        if self.errors.is_empty() {
+            return None;
+        }
+        let what = if self.name.is_none() {
+            "Nothing could be backed up."
+        } else if self.missing.is_empty() {
+            "The backup skipped things it couldn't read."
+        } else {
+            "Some databases couldn't be backed up."
+        };
+        let details: Vec<String> = self
+            .errors
+            .iter()
+            .map(|(db, e)| format!("{db}: {e}"))
+            .collect();
+        Some(format!("{what}\n{}", details.join("\n")))
+    }
+
+    /// For the backup taken before databases are dropped or overwritten. The ones
+    /// `at_risk` has to be in it; other databases failing doesn't stop anything.
+    pub fn require(self, at_risk: impl Fn(&str) -> bool) -> Result<Option<String>, String> {
+        if let Some(db) = self.missing.iter().find(|db| at_risk(db)) {
+            let error = self
+                .errors
+                .iter()
+                .find(|(d, _)| d == db)
+                .map_or("", |(_, e)| e.as_str());
+            return Err(format!(
+                "Couldn't back up {db} first, so nothing was changed.\n{error}"
+            ));
+        }
+        Ok(self.name)
+    }
+}
+
+pub fn create(paths: &Paths) -> Result<Created, String> {
     let mut dbs = databases(paths)?;
     // MariaDB creates a `test` database on install. Leave it out while it's still empty.
     if dbs.iter().any(|db| db == "test") {
@@ -89,7 +201,7 @@ pub fn create(paths: &Paths) -> Result<Option<String>, String> {
         }
     }
     if dbs.is_empty() {
-        return Ok(None);
+        return Ok(Created::default());
     }
 
     let name = chrono::Local::now().format(NAME_FORMAT).to_string();
@@ -98,7 +210,9 @@ pub fn create(paths: &Paths) -> Result<Option<String>, String> {
     let partial = dir(paths).join(format!(".{name}"));
     fs::create_dir_all(&partial).map_err(|e| write_error(paths, e))?;
 
+    let mut created = Created::default();
     for db in &dbs {
+        let dump = partial.join(file_name(db));
         let mut cmd = client(paths, "mariadb-dump.exe");
         cmd.args([
             "--single-transaction",
@@ -106,20 +220,31 @@ pub fn create(paths: &Paths) -> Result<Option<String>, String> {
             "--events",
             "--triggers",
             "--hex-blob",
+            "--comments",
+            "--force",
         ])
-        .arg(format!(
-            "--result-file={}",
-            partial.join(format!("{db}.sql")).display()
-        ))
+        .arg(format!("--result-file={}", dump.display()))
+        .arg("--")
         .arg(db);
-        if let Err(e) = run(cmd) {
-            let _ = fs::remove_dir_all(&partial);
-            return Err(format!("Couldn't back up {db}: {e}"));
+        let Err(e) = run(cmd) else {
+            continue;
+        };
+        if !finished(&dump) {
+            let _ = fs::remove_file(&dump);
+            created.missing.push(db.clone());
         }
+        let first = e.lines().next().unwrap_or_default();
+        let first = first.strip_prefix("mariadb-dump.exe: ").unwrap_or(first);
+        created.errors.push((db.clone(), first.to_string()));
     }
 
+    if created.missing.len() == dbs.len() {
+        let _ = fs::remove_dir_all(&partial);
+        return Ok(created);
+    }
     crate::rename(&partial, &dir(paths).join(&name)).map_err(|e| write_error(paths, e))?;
-    Ok(Some(name))
+    created.name = Some(name);
+    Ok(created)
 }
 
 fn write_error(paths: &Paths, e: std::io::Error) -> String {
@@ -157,9 +282,8 @@ pub fn list(paths: &Paths) -> Vec<Backup> {
             let mut databases = Vec::new();
             let mut size = 0;
             for entry in fs::read_dir(&folder).into_iter().flatten().flatten() {
-                let file = entry.file_name().to_string_lossy().into_owned();
-                if let Some(db) = file.strip_suffix(".sql") {
-                    databases.push(db.to_string());
+                if let Some(db) = db_name(&entry.file_name().to_string_lossy()) {
+                    databases.push(db);
                     size += entry.metadata().map(|m| m.len()).unwrap_or(0);
                 }
             }
@@ -211,9 +335,10 @@ pub fn prune(paths: &Paths) {
 }
 
 fn file(paths: &Paths, backup: &str, db: &str) -> Result<PathBuf, String> {
-    let path = dir(paths).join(backup).join(format!("{db}.sql"));
-    // Both names come from the UI, so don't let either one point outside the backups folder.
-    if !is_backup_name(backup) || db.contains(['/', '\\']) || !path.is_file() {
+    let path = dir(paths).join(backup).join(file_name(db));
+    // The backup name comes from the UI, so it mustn't point outside the backups folder.
+    // file_name() already encodes slashes in the database name.
+    if !is_backup_name(backup) || !path.is_file() {
         return Err(format!("{backup} has no backup of {db}."));
     }
     Ok(path)
@@ -239,7 +364,8 @@ pub fn restore(paths: &Paths, backup: &str, db: &str) -> Result<(), String> {
     })?;
 
     let mut cmd = client(paths, "mariadb.exe");
-    cmd.arg(db).stdin(File::open(&sql).map_err(crate::io_text)?);
+    cmd.arg(format!("--database={db}"))
+        .stdin(File::open(&sql).map_err(crate::io_text)?);
     run(cmd).map_err(|e| format!("Couldn't restore {db}: {e}"))?;
     Ok(())
 }
@@ -407,6 +533,33 @@ mod tests {
     }
 
     #[test]
+    fn any_database_name_makes_a_file_name() {
+        for db in [
+            "shop",
+            "a:b",
+            "con",
+            "Nul.x",
+            "x@y",
+            "müşteri",
+            "a/b\\c",
+            "-dash",
+            "q?*\"|<>",
+        ] {
+            let file = file_name(db);
+            assert!(
+                !file.contains(['<', '>', ':', '"', '/', '\\', '|', '?', '*']),
+                "{file}"
+            );
+            assert_eq!(db_name(&file).as_deref(), Some(db), "{file}");
+        }
+        assert_eq!(file_name("con"), "@0063on.sql");
+        assert_eq!(file_name("shop"), "shop.sql");
+        assert_eq!(db_name("shop.sql").as_deref(), Some("shop"));
+        assert_eq!(db_name("a@zz.sql").as_deref(), Some("a@zz"));
+        assert_eq!(db_name("notes.txt"), None);
+    }
+
+    #[test]
     fn import_names_are_checked() {
         assert!(valid_name("shop_2026-12") && valid_name("Shop"));
         assert!(!valid_name("") && !valid_name("a b") && !valid_name("x`y") && !valid_name("../x"));
@@ -490,7 +643,7 @@ mod tests {
 
         let result = std::panic::catch_unwind(|| {
             sql(&paths, "DROP DATABASE test");
-            assert_eq!(create(&paths).unwrap(), None, "nothing to back up yet");
+            assert_eq!(create(&paths).unwrap().name, None, "nothing to back up yet");
 
             sql(&paths, "CREATE DATABASE shop; CREATE TABLE shop.items (name VARCHAR(20)); INSERT INTO shop.items VALUES ('çay')");
             sql(
@@ -501,9 +654,26 @@ mod tests {
             sql(&paths, "CREATE DATABASE müşteri; CREATE TABLE müşteri.ürünler (ad VARCHAR(20)); INSERT INTO müşteri.ürünler VALUES ('çay')");
             let hex: String = "müşteri".bytes().map(|b| format!("{b:02X}")).collect();
             assert_eq!(sql(&paths, "SELECT HEX(SCHEMA_NAME) FROM information_schema.SCHEMATA WHERE SCHEMA_NAME LIKE 'm%teri'"), hex);
-            let name = create(&paths).unwrap().unwrap();
+            // A view left behind by a dropped table, and names Windows won't take as files.
+            sql(&paths, "CREATE TABLE shop.gone (id INT); CREATE VIEW shop.old AS SELECT id FROM shop.gone; DROP TABLE shop.gone");
+            sql(&paths, "CREATE DATABASE `a:b`; CREATE TABLE `a:b`.t (id INT); INSERT INTO `a:b`.t VALUES (7)");
+            sql(&paths, "CREATE DATABASE `-dash`; CREATE TABLE `-dash`.t (id INT); INSERT INTO `-dash`.t VALUES (8)");
+            let created = create(&paths).unwrap();
+            assert!(created.missing.is_empty(), "{created:?}");
+            assert_eq!(created.errors.len(), 1, "{created:?}");
+            assert!(created.errors[0].0 == "shop" && created.errors[0].1.contains("(1356)"));
+            assert!(created.problem().unwrap().contains("skipped"));
+            let name = created.require(|_| true).unwrap().unwrap();
             let list = list(&paths);
-            assert_eq!(list[0].databases, ["my-blog", "müşteri", "shop"]);
+            assert_eq!(
+                list[0].databases,
+                ["-dash", "a:b", "my-blog", "müşteri", "shop"]
+            );
+            for (db, value) in [("a:b", "7"), ("-dash", "8")] {
+                sql(&paths, &format!("DROP DATABASE `{db}`"));
+                restore(&paths, &name, db).unwrap();
+                assert_eq!(sql(&paths, &format!("SELECT id FROM `{db}`.t")), value);
+            }
             sql(&paths, "DROP DATABASE müşteri");
             restore(&paths, &name, "müşteri").unwrap();
             assert_eq!(sql(&paths, "SELECT ad FROM müşteri.ürünler"), "çay");
@@ -572,7 +742,7 @@ mod tests {
         let mut services = Services::default();
         services.start(Service::Mariadb, &paths, &settings).unwrap();
         sql(&paths, "CREATE DATABASE shop; CREATE TABLE shop.items (name VARCHAR(20)) CHARACTER SET utf8mb4 COLLATE utf8mb4_uca1400_ai_ci; INSERT INTO shop.items VALUES ('çay')");
-        let name = create(&paths).unwrap().unwrap();
+        let name = create(&paths).unwrap().name.unwrap();
         services.stop(Service::Mariadb, &paths);
 
         let list = block_on(versions::available(Kind::Mariadb)).unwrap();

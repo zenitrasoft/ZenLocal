@@ -811,7 +811,7 @@ fn switch_mariadb(state: &AppState, target: Option<String>) -> Result<(), String
                 )
             })?;
     }
-    let moved = backup::create(paths);
+    let moved = backup::create(paths).and_then(|c| c.require(|_| true));
     // If the dump failed, leave MariaDB running or stopped as it was.
     if moved.is_ok() || !was_running {
         state.services.lock().unwrap().stop(Service::Mariadb, paths);
@@ -1079,7 +1079,7 @@ async fn remove_project(
         let _busy = state.backup.lock().unwrap();
         if db.is_some() {
             mariadb_running(&state)?;
-            backup::create(&state.paths)?;
+            backup::create(&state.paths)?.require(|d| db.as_deref() == Some(d))?;
             backup::prune(&state.paths);
         }
         // Move the folder first. If a file in it is locked, this fails before the database
@@ -1226,13 +1226,20 @@ fn mariadb_running(state: &AppState) -> Result<(), String> {
 }
 
 #[tauri::command]
-async fn back_up_now(state: State<'_, AppState>) -> Result<(), String> {
+/// Returns what went wrong when some of it couldn't be backed up.
+async fn back_up_now(state: State<'_, AppState>) -> Result<Option<String>, String> {
     mariadb_running(&state)?;
     let _busy = state.backup.lock().unwrap();
-    backup::create(&state.paths)?.ok_or("There are no databases to back up yet.")?;
+    let created = backup::create(&state.paths)?;
+    if created.name.is_none() {
+        return Err(created
+            .problem()
+            .unwrap_or_else(|| "There are no databases to back up yet.".into()));
+    }
     backup::prune(&state.paths);
-    *state.backup_error.lock().unwrap() = None;
-    Ok(())
+    let problem = created.problem();
+    *state.backup_error.lock().unwrap() = problem.clone();
+    Ok(problem)
 }
 
 #[tauri::command]
@@ -1251,7 +1258,7 @@ async fn restore_backup(
             .map(|b| b.databases)
             .unwrap_or_default(),
     };
-    backup::create(&state.paths)?;
+    backup::create(&state.paths)?.require(|d| dbs.iter().any(|db| db == d))?;
     for db in &dbs {
         backup::restore(&state.paths, &name, db)?;
     }
@@ -1309,7 +1316,7 @@ async fn import_sql(
     let _busy = state.backup.lock().unwrap();
     // Back up even when the target database is new. Dumps often carry USE or DROP
     // statements that hit existing databases.
-    backup::create(&state.paths)?;
+    backup::create(&state.paths)?.require(|_| true)?;
     backup::prune(&state.paths);
     backup::import(&state.paths, Path::new(&path), db, |sent, total| {
         let _ = on_progress.send(Progress {
@@ -1377,11 +1384,16 @@ fn daily_backups(app: AppHandle) {
         }
         let _busy = state.backup.lock().unwrap();
         last_try = Some(Instant::now());
-        let result = backup::create(&state.paths);
-        if let Ok(Some(_)) = result {
-            backup::prune(&state.paths);
-        }
-        *state.backup_error.lock().unwrap() = result.err();
+        let problem = match backup::create(&state.paths) {
+            Ok(created) => {
+                if created.name.is_some() {
+                    backup::prune(&state.paths);
+                }
+                created.problem()
+            }
+            Err(e) => Some(e),
+        };
+        *state.backup_error.lock().unwrap() = problem;
     }
 }
 

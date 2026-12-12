@@ -381,7 +381,7 @@ function render() {
   $('#db-host').textContent = `127.0.0.1:${s.mariadb.port}`;
   const lastBackup = $('#last-backup');
   lastBackup.textContent = s.backup_error
-    ? 'The last backup failed'
+    ? 'The last backup had a problem'
     : s.last_backup
       ? `Last one ${when(s.last_backup)}`
       : 'Daily, while MariaDB runs';
@@ -1345,9 +1345,10 @@ $('#back-up-now').addEventListener('click', async () => {
   backupsBusy('Backing up...');
   try {
     await ensureMariadb();
-    await invoke('back_up_now');
+    const problem = await invoke<string | null>('back_up_now');
     await showBackups();
     backupsBusy(null);
+    $('#backups-error').textContent = problem ?? '';
     await refresh();
   } catch (e) {
     backupsBusy(null);
