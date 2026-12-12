@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom};
-use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream};
 use std::os::windows::process::CommandExt;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
@@ -296,12 +296,15 @@ fn mariadb_answers(paths: &Paths) -> bool {
         .is_ok_and(|s| s.success())
 }
 
-fn accepts(port: u16) -> bool {
-    TcpStream::connect_timeout(
-        &SocketAddr::from(([127, 0, 0, 1], port)),
-        Duration::from_millis(300),
-    )
-    .is_ok()
+fn accepts(ip: IpAddr, port: u16) -> bool {
+    TcpStream::connect_timeout(&SocketAddr::new(ip, port), Duration::from_millis(300)).is_ok()
+}
+
+/// A bind can succeed even while another process holds 0.0.0.0 or ::, so a successful one
+/// is double-checked with a connect once the probe listener is dropped.
+fn free_on(ip: IpAddr, port: u16) -> bool {
+    let bound = TcpListener::bind((ip, port)).is_ok();
+    bound && !accepts(ip, port)
 }
 
 fn start_apache(paths: &Paths) -> Result<Child, String> {
@@ -363,11 +366,11 @@ fn start_mariadb(paths: &Paths) -> Result<Child, String> {
 
 /// Who is listening on `port`, as text for the user, or None if the port is free.
 pub fn port_owner(port: u16) -> Option<String> {
-    // The servers only bind 127.0.0.1. That bind can succeed even while another process
-    // holds 0.0.0.0, so a successful bind is double-checked with a connect once the probe
-    // listener is dropped. Binding 0.0.0.0 here would trigger a Windows Firewall prompt.
-    let bound = TcpListener::bind(("127.0.0.1", port)).is_ok();
-    if bound && !accepts(port) {
+    // The servers bind the loopback addresses only. Binding 0.0.0.0 here would trigger a
+    // Windows Firewall prompt.
+    if free_on(Ipv4Addr::LOCALHOST.into(), port)
+        && (!crate::config::ipv6_loopback() || free_on(Ipv6Addr::LOCALHOST.into(), port))
+    {
         return None;
     }
 

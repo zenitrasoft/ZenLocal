@@ -1,9 +1,10 @@
 use std::collections::BTreeMap;
 use std::fs;
+use std::net::TcpListener;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, OnceLock, RwLock};
 
 use serde::{Deserialize, Serialize};
 
@@ -301,6 +302,30 @@ impl Settings {
     }
 }
 
+/// Windows resolves localhost to ::1 first, and a refused loopback connect takes about two
+/// seconds to fail. Code that connects to "localhost" would wait that long every time if
+/// the servers only listened on 127.0.0.1.
+pub fn ipv6_loopback() -> bool {
+    static AVAILABLE: OnceLock<bool> = OnceLock::new();
+    *AVAILABLE.get_or_init(|| TcpListener::bind(("::1", 0)).is_ok())
+}
+
+fn listen(port: u16) -> String {
+    let mut lines = format!("Listen 127.0.0.1:{port}");
+    if ipv6_loopback() {
+        lines.push_str(&format!("\nListen [::1]:{port}"));
+    }
+    lines
+}
+
+/// MariaDB takes a list in bind-address from 10.11 on. None is the bundled version.
+fn binds_list(mariadb: Option<&str>) -> bool {
+    mariadb.map_or(true, |v| {
+        let mut n = v.split('.').map(|p| p.parse::<u32>().unwrap_or(0));
+        (n.next().unwrap_or(0), n.next().unwrap_or(0)) >= (10, 11)
+    })
+}
+
 fn timezone() -> String {
     iana_time_zone::get_timezone().unwrap_or_else(|_| "UTC".to_string())
 }
@@ -467,6 +492,7 @@ fn vars(paths: &Paths, settings: &Settings) -> Vec<(&'static str, String)> {
         ("{logs}", slash(&paths.logs())),
         ("{tmp}", slash(&paths.tmp())),
         ("{http_port}", settings.http_port.to_string()),
+        ("{listen_http}", listen(settings.http_port)),
         ("{db_port}", settings.db_port.to_string()),
         ("{timezone}", timezone()),
         ("{memory_limit}", megabytes(php.memory_mb)),
@@ -496,6 +522,16 @@ fn vars(paths: &Paths, settings: &Settings) -> Vec<(&'static str, String)> {
         ),
         ("{php_module}", php_module),
         ("{https_port}", settings.https_port.to_string()),
+        ("{listen_https}", listen(settings.https_port)),
+        (
+            "{db_bind}",
+            if ipv6_loopback() && binds_list(settings.mariadb_version.as_deref()) {
+                "127.0.0.1,::1"
+            } else {
+                "127.0.0.1"
+            }
+            .to_string(),
+        ),
         (
             "{cacert}",
             if settings.https && crate::ssl::bundle(paths).exists() {
@@ -566,6 +602,15 @@ mod tests {
     fn timezone_is_an_iana_name() {
         let tz = timezone();
         assert!(tz == "UTC" || tz.contains('/'), "{tz}");
+    }
+
+    #[test]
+    fn bind_list_only_from_mariadb_10_11() {
+        assert!(binds_list(None));
+        assert!(binds_list(Some("10.11.14")));
+        assert!(binds_list(Some("12.3.4")));
+        assert!(!binds_list(Some("10.6.21")));
+        assert!(!binds_list(Some("10.5.27")));
     }
 
     #[test]
