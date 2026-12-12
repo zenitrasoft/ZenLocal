@@ -9,15 +9,18 @@ use std::os::windows::ffi::OsStrExt;
 use std::path::Path;
 use std::ptr::{null, null_mut};
 
-use windows_sys::Win32::Foundation::{CloseHandle, LocalFree, HANDLE};
+use windows_sys::Win32::Foundation::{
+    CloseHandle, GetLastError, LocalFree, ERROR_NONE_MAPPED, HANDLE,
+};
 use windows_sys::Win32::Security::Authorization::{
     ConvertSecurityDescriptorToStringSecurityDescriptorW, ConvertSidToStringSidW,
-    ConvertStringSecurityDescriptorToSecurityDescriptorW, GetNamedSecurityInfoW,
-    SetNamedSecurityInfoW, SDDL_REVISION_1, SE_FILE_OBJECT,
+    ConvertStringSecurityDescriptorToSecurityDescriptorW, ConvertStringSidToSidW,
+    GetNamedSecurityInfoW, SetNamedSecurityInfoW, SDDL_REVISION_1, SE_FILE_OBJECT,
 };
 use windows_sys::Win32::Security::{
-    GetSecurityDescriptorDacl, GetTokenInformation, TokenUser, ACL, DACL_SECURITY_INFORMATION,
-    PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, TOKEN_QUERY, TOKEN_USER,
+    GetSecurityDescriptorDacl, GetTokenInformation, LookupAccountSidW, TokenUser, ACL,
+    DACL_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR,
+    TOKEN_QUERY, TOKEN_USER,
 };
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
@@ -27,9 +30,15 @@ use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken}
 const MARKER: &str = "conf\\restricted";
 
 pub fn restrict(dir: &Path) -> io::Result<()> {
+    if limited_to_another_account(dir) {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "the folder is limited to another Windows account",
+        ));
+    }
     fs::create_dir_all(dir.join("conf"))?;
     let user = sddl_name(&current_user()?)?;
-    if dir.join(MARKER).exists() && is_restricted(&dacl(dir)?, &user) {
+    if dir.join(MARKER).exists() && restricted_to(&dacl(dir)?) == Some(user.as_str()) {
         return Ok(());
     }
     set_dacl(
@@ -39,29 +48,66 @@ pub fn restrict(dir: &Path) -> io::Result<()> {
     fs::write(dir.join(MARKER), "")
 }
 
-/// True when the DACL is protected and only SYSTEM, Administrators and `user` appear in it.
-fn is_restricted(sddl: &str, user: &str) -> bool {
-    let Some(rest) = sddl.strip_prefix("D:") else {
+/// True when `restrict` gave the folder to an account other than this one, and that account
+/// still exists. An administrator can still open such a folder, and taking it over would lock
+/// out the account it was set up for. A deleted account's folder may be taken over.
+pub fn limited_to_another_account(dir: &Path) -> bool {
+    let (Ok(sddl), Ok(user)) = (dacl(dir), current_user().and_then(|s| sddl_name(&s))) else {
         return false;
     };
+    restricted_to(&sddl).is_some_and(|owner| owner != user && account_exists(owner))
+}
+
+/// The one account that a protected DACL of SYSTEM, Administrators and that account, with full
+/// access passed down, gives the folder to. That is the DACL `restrict` sets.
+fn restricted_to(sddl: &str) -> Option<&str> {
+    let rest = sddl.strip_prefix("D:")?;
     let (flags, aces) = rest.split_at(rest.find('(').unwrap_or(rest.len()));
     if !flags.contains('P') {
-        return false;
+        return None;
     }
-    let mut user_has_full = false;
+    let mut owner = None;
     for ace in aces.split(['(', ')']).filter(|a| !a.is_empty()) {
         let parts: Vec<&str> = ace.split(';').collect();
         let [kind, inherit, rights, _, _, sid] = parts[..] else {
-            return false;
+            return None;
         };
-        if sid != "SY" && sid != "BA" && sid != user {
-            return false;
+        if sid == "SY" || sid == "BA" {
+            continue;
         }
-        if sid == user && kind == "A" && rights == "FA" {
-            user_has_full |= inherit.contains("OI") && inherit.contains("CI");
+        let full =
+            kind == "A" && rights == "FA" && inherit.contains("OI") && inherit.contains("CI");
+        if !full || owner.is_some_and(|o| o != sid) {
+            return None;
         }
+        owner = Some(sid);
     }
-    user_has_full
+    owner
+}
+
+/// Unknown only when Windows says no account has this SID. A domain controller that can't be
+/// reached counts as the account existing.
+fn account_exists(sid: &str) -> bool {
+    let text: Vec<u16> = sid.encode_utf16().chain([0]).collect();
+    let mut psid = null_mut();
+    if unsafe { ConvertStringSidToSidW(text.as_ptr(), &mut psid) } == 0 {
+        return true;
+    }
+    let (mut name, mut domain, mut kind) = (0, 0, 0);
+    let found = unsafe {
+        LookupAccountSidW(
+            null(),
+            psid,
+            null_mut(),
+            &mut name,
+            null_mut(),
+            &mut domain,
+            &mut kind,
+        )
+    };
+    let missing = found == 0 && unsafe { GetLastError() } == ERROR_NONE_MAPPED;
+    unsafe { LocalFree(psid) };
+    !missing
 }
 
 fn wide(path: &Path) -> Vec<u16> {
@@ -207,11 +253,39 @@ mod tests {
     fn only_protected_owner_system_and_admins_count() {
         let me = "S-1-5-21-1-2-3-1001";
         let ok = format!("D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;{me})");
-        assert!(is_restricted(&ok, me));
-        assert!(!is_restricted(&ok.replacen("D:PAI", "D:AI", 1), me));
-        assert!(!is_restricted(&format!("{ok}(A;OICIID;0x1301bf;;;AU)"), me));
-        assert!(!is_restricted("D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)", me));
-        assert!(!is_restricted(&ok, "S-1-5-21-1-2-3-1002"));
+        assert_eq!(restricted_to(&ok), Some(me));
+        assert_eq!(restricted_to(&ok.replacen("D:PAI", "D:AI", 1)), None);
+        assert_eq!(
+            restricted_to(&format!("{ok}(A;OICIID;0x1301bf;;;AU)")),
+            None
+        );
+        assert_eq!(restricted_to(&format!("{ok}(A;OICI;FA;;;LG)")), None);
+        assert_eq!(restricted_to("D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)"), None);
+    }
+
+    #[test]
+    fn a_folder_given_to_another_account_is_left_alone() {
+        let dir = std::env::temp_dir().join("zenlocal-acl-other");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let user = sddl_name(&current_user().unwrap()).unwrap();
+        let give_to = |who: &str| {
+            let sddl = format!("D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;{who})");
+            set_dacl(&dir, &sddl).unwrap();
+        };
+
+        // The built-in Guest account is on every PC.
+        give_to("LG");
+        assert!(limited_to_another_account(&dir));
+        let err = restrict(&dir).unwrap_err();
+        assert!(err.to_string().contains("another Windows account"), "{err}");
+        assert_eq!(restricted_to(&dacl(&dir).unwrap()), Some("LG"));
+
+        give_to("S-1-5-21-1-2-3-1001");
+        assert!(!limited_to_another_account(&dir), "an account that is gone");
+        give_to(&user);
+        assert!(!limited_to_another_account(&dir), "our own");
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -244,7 +318,7 @@ mod tests {
 
         restrict(&root).unwrap();
 
-        assert!(is_restricted(&dacl(&root).unwrap(), &user));
+        assert_eq!(restricted_to(&dacl(&root).unwrap()), Some(user.as_str()));
         let file = dacl(&index).unwrap();
         let who: Vec<&str> = file
             .split(['(', ')'])

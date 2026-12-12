@@ -1612,8 +1612,11 @@ fn couldnt_start(error: &str) -> ! {
 fn open_app(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let root = PathBuf::from(r"C:\ZenLocal");
     // acl::restrict leaves other accounts out, and each piece below would fail on its own
-    // with a message that doesn't say why.
-    if fs::read_dir(&root).is_err_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied) {
+    // with a message that doesn't say why. An administrator could get in, but would take
+    // the folder from the account it belongs to.
+    if fs::read_dir(&root).is_err_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied)
+        || acl::limited_to_another_account(&root)
+    {
         use windows_sys::Win32::UI::WindowsAndMessaging::MB_ICONERROR;
         message_box(
             "C:\\ZenLocal belongs to another Windows account on this PC, and only that \
