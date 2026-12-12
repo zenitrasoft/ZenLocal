@@ -1,3 +1,4 @@
+mod acl;
 mod backup;
 mod config;
 mod hosts;
@@ -1520,22 +1521,29 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
 
 const UNINSTALL_ARG: &str = "--uninstall";
 
-/// Startup errors get a message box because a windows-subsystem app has no console.
-fn couldnt_start(error: &str) -> ! {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_OK};
-    let text = format!(
-        "ZenLocal couldn't start.\n\n{error}\n\nIt keeps its servers and projects in C:\\ZenLocal. \
-         Check that this folder can be created and written to."
-    );
+fn message_box(text: &str, icon: u32) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_OK};
     let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
     unsafe {
         MessageBoxW(
             std::ptr::null_mut(),
-            wide(&text).as_ptr(),
+            wide(text).as_ptr(),
             wide("ZenLocal").as_ptr(),
-            MB_OK | MB_ICONERROR,
+            MB_OK | icon,
         );
     }
+}
+
+/// Startup errors get a message box because a windows-subsystem app has no console.
+fn couldnt_start(error: &str) -> ! {
+    use windows_sys::Win32::UI::WindowsAndMessaging::MB_ICONERROR;
+    message_box(
+        &format!(
+            "ZenLocal couldn't start.\n\n{error}\n\nIt keeps its servers and projects in \
+             C:\\ZenLocal. Check that this folder can be created and written to."
+        ),
+        MB_ICONERROR,
+    );
     std::process::exit(1);
 }
 
@@ -1543,6 +1551,23 @@ fn couldnt_start(error: &str) -> ! {
 /// and without a console nobody would see the message.
 fn open_app(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let root = PathBuf::from(r"C:\ZenLocal");
+    // On a thread because the first run after an update re-ACLs every file under www.
+    let locked = root.clone();
+    std::thread::spawn(move || {
+        if let Err(e) = acl::restrict(&locked) {
+            use windows_sys::Win32::UI::WindowsAndMessaging::MB_ICONWARNING;
+            message_box(
+                &format!(
+                    "ZenLocal couldn't limit C:\\ZenLocal to your Windows account: {}\n\n\
+                     Other accounts on this PC can change the files in it, and code they \
+                     put there runs as you. This happens when the folder was made by \
+                     another account or by a program run as administrator.",
+                    io_text(e)
+                ),
+                MB_ICONWARNING,
+            );
+        }
+    });
     let stack = config::ascii_stack(app.path().resource_dir()?.join("stack"), &root);
     let paths = Paths::new(stack, root);
     let mut settings = Settings::load(&paths);
