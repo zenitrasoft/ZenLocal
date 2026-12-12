@@ -4,6 +4,7 @@ use std::fs;
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::os::windows::process::CommandExt;
+use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
@@ -29,24 +30,33 @@ pub fn start(paths: &Paths) -> Result<Option<Child>, String> {
     let dir = paths.root.join("mail");
     let cant_start = |e| format!("Mailpit couldn't start: {}", crate::io_text(e));
     fs::create_dir_all(&dir).map_err(cant_start)?;
-    Command::new(paths.stack.join("mailpit").join("mailpit.exe"))
+    command(paths, &dir.join("mailpit.db"), SMTP_PORT, WEB_PORT)
+        .spawn()
+        .map_err(cant_start)
+        .inspect(crate::procs::tie)
+        .map(Some)
+}
+
+fn command(paths: &Paths, database: &Path, smtp: u16, web: u16) -> Command {
+    let mut command = Command::new(paths.stack.join("mailpit").join("mailpit.exe"));
+    command
         .arg("--smtp")
-        .arg(format!("127.0.0.1:{SMTP_PORT}"))
+        .arg(format!("127.0.0.1:{smtp}"))
         .arg("--listen")
-        .arg(format!("127.0.0.1:{WEB_PORT}"))
+        .arg(format!("127.0.0.1:{web}"))
         .arg("--database")
-        .arg(dir.join("mailpit.db"))
+        .arg(database)
+        // Any other name is a web page reaching the inbox through the browser (DNS rebinding).
+        // Mailpit compares the name without the port.
+        .args(["--allowed-hosts", "127.0.0.1,localhost"])
         // Accept whatever credentials an app sends, such as the MAIL_PASSWORD
         // in a Laravel .env.
         .args(["--smtp-auth-accept-any", "--smtp-auth-allow-insecure"])
         .arg("--disable-version-check")
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .creation_flags(CREATE_NO_WINDOW)
-        .spawn()
-        .map_err(cant_start)
-        .inspect(crate::procs::tie)
-        .map(Some)
+        .creation_flags(CREATE_NO_WINDOW);
+    command
 }
 
 /// Any other program on these ports would get the mail of every project, and the panel would
@@ -281,28 +291,56 @@ mod tests {
         );
     }
 
-    fn held_while_running(paths: &Paths) -> Result<bool, String> {
+    /// The app's own Mailpit command on free ports, with its mail kept in memory.
+    fn run_mailpit(paths: &Paths) -> (Child, u16, u16) {
         let (smtp, web) = (free_port(), free_port());
-        let mut mailpit = Command::new(paths.stack.join("mailpit").join("mailpit.exe"))
-            .arg("--smtp")
-            .arg(format!("127.0.0.1:{smtp}"))
-            .arg("--listen")
-            .arg(format!("127.0.0.1:{web}"))
-            .args(["--database", ""])
-            .arg("--disable-version-check")
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap();
+        let mailpit = command(paths, Path::new(""), smtp, web).spawn().unwrap();
         let deadline = Instant::now() + Duration::from_secs(10);
         while (port_owner(smtp).is_none() || port_owner(web).is_none()) && Instant::now() < deadline
         {
             std::thread::sleep(Duration::from_millis(100));
         }
+        (mailpit, smtp, web)
+    }
+
+    fn held_while_running(paths: &Paths) -> Result<bool, String> {
+        let (mut mailpit, smtp, web) = run_mailpit(paths);
         let held = held_by_our_mailpit([smtp, web], paths);
         let _ = mailpit.kill();
         let _ = mailpit.wait();
         held
+    }
+
+    #[test]
+    #[ignore = "needs Mailpit from `npm run fetch-stack`"]
+    fn the_inbox_answers_only_its_own_names() {
+        let (mut mailpit, _, web) = run_mailpit(&test_paths());
+        let status = |host: &str| {
+            let mut s = TcpStream::connect(("127.0.0.1", web)).unwrap();
+            write!(s, "GET /api/v1/messages HTTP/1.0\r\nHost: {host}\r\n\r\n").unwrap();
+            let mut res = String::new();
+            s.read_to_string(&mut res).unwrap();
+            res.lines().next().unwrap_or_default().to_string()
+        };
+        // unread() leaves the port out of Host, reqwest puts it in.
+        let answers = [
+            "127.0.0.1".to_string(),
+            format!("127.0.0.1:{web}"),
+            format!("localhost:{web}"),
+            format!("evil.example:{web}"),
+        ]
+        .map(|host| (status(&host), host));
+        let _ = mailpit.kill();
+        let _ = mailpit.wait();
+
+        for (status, host) in answers {
+            let want = if host.starts_with("evil") {
+                " 403 "
+            } else {
+                " 200 "
+            };
+            assert!(status.contains(want), "{host}: {status}");
+        }
     }
 
     #[test]
