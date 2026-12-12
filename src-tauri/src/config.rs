@@ -661,6 +661,7 @@ fn shared_projects(www: &Path, conf: &Path, settings: &Settings) -> String {
             None => slash(&dir),
         };
         let pattern = as_pattern(&dir);
+        let dir_regex = as_regex(&dir);
         conf.push_str(&format!(
             r#"
 # {name}, shared with other devices on the network from the panel.
@@ -671,7 +672,15 @@ Listen 0.0.0.0:{port}
         Options FollowSymLinks
         AllowOverride All
         Require ip 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 169.254.0.0/16 127.0.0.1
+        <FilesMatch "^\.">
+            Require all denied
+        </FilesMatch>
     </Directory>
+    # Matched on the files themselves: Windows also opens .env as ENV~1, and a rule on the
+    # address alone lets that through.
+    <DirectoryMatch "(?i)^{dir_regex}/(.+/)?\.">
+        Require all denied
+    </DirectoryMatch>
     php_admin_value auto_prepend_file "{prepend}"
     <LocationMatch "^/(phpmyadmin|adminer)(/|$)|/\.">
         Require all denied
@@ -688,6 +697,17 @@ Listen 0.0.0.0:{port}
 /// or `*`.
 fn as_pattern(path: &str) -> String {
     path.replace(['[', ']'], "?")
+}
+
+fn as_regex(path: &str) -> String {
+    let mut regex = String::with_capacity(path.len());
+    for c in path.chars() {
+        if r"\.+*?()|[]{}^$".contains(c) {
+            regex.push('\\');
+        }
+        regex.push(c);
+    }
+    regex
 }
 
 fn render(tpl: &str, vars: &[(&str, String)]) -> String {

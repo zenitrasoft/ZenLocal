@@ -556,6 +556,68 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "needs Apache and PHP from `npm run fetch-stack`"]
+    fn shared_projects_keep_dot_files_hidden() {
+        // A dot folder above the project mustn't hide the whole project, and the rest has to
+        // be escaped in a regex.
+        let root = std::env::temp_dir().join(".zenlocal-share [1] (x)");
+        let _ = fs::remove_dir_all(&root);
+        let paths = Paths::new(
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../stack"),
+            root.clone(),
+        );
+        let mut settings = Settings {
+            http_port: 8085,
+            ..Default::default()
+        };
+        settings.shared.insert("app".into(), 8185);
+        let site = root.join("www").join("app");
+        fs::create_dir_all(site.join(".git")).unwrap();
+        fs::write(site.join("index.php"), "<?php echo 'shared ok';").unwrap();
+        fs::write(site.join(".env"), "APP_KEY=secret").unwrap();
+        fs::write(site.join(".git").join("config"), "secret").unwrap();
+        // Windows also opens files by their 8.3 names, which don't start with a dot.
+        assert!(
+            site.join("ENV~1").exists(),
+            "this volume makes no 8.3 names"
+        );
+        // Opcache's shared memory clashes with the PHP of a running ZenLocal.
+        fs::create_dir_all(paths.conf().join("php.d")).unwrap();
+        fs::write(
+            paths.conf().join("php.d").join("test.ini"),
+            "opcache.enable = 0\n",
+        )
+        .unwrap();
+
+        let mut services = Services::default();
+        services.start(Service::Apache, &paths, &settings).unwrap();
+        let paths_tried = [
+            "/",
+            "/.env",
+            "/ENV~1",
+            "/env~1",
+            "/.git/config",
+            "/GIT~1/config",
+        ];
+        let pages = std::panic::catch_unwind(|| {
+            paths_tried.map(|path| (path, get(8185, "192.168.1.10:8185", path)))
+        });
+        services.stop_all(&paths);
+
+        for (path, page) in pages.unwrap() {
+            if path == "/" {
+                assert!(page.contains("shared ok"), "{page}");
+            } else {
+                assert!(
+                    page.contains(" 403 ") && !page.contains("secret"),
+                    "{path}: {page}"
+                );
+            }
+        }
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn port_owner_names_the_process() {
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let port = listener.local_addr().unwrap().port();
