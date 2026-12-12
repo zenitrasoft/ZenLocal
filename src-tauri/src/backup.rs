@@ -781,6 +781,19 @@ mod tests {
             assert!(err.contains("something still has it open"), "{err}");
             assert!(started.elapsed() < Duration::from_secs(30));
             assert_eq!(sql(&paths, "SELECT name FROM shop.items"), "çay");
+
+            for day in 1..=12 {
+                let old = dir(&paths).join(format!("2026-01-{day:02}_10-00-00"));
+                fs::create_dir_all(&old).unwrap();
+                fs::write(old.join("shop.sql"), "").unwrap();
+                if day <= 3 {
+                    fs::write(old.join("gone.sql"), "").unwrap();
+                }
+            }
+            prune(&paths);
+            let left = names(&paths);
+            assert_eq!(left.len(), KEEP + 1, "{left:?}");
+            assert_eq!(left[KEEP], "2026-01-03_10-00-00", "the last copy of gone");
             name
         });
 
