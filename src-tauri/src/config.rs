@@ -340,11 +340,11 @@ fn listen(port: u16) -> String {
     lines
 }
 
-/// MariaDB takes a list in bind-address from 10.11 on. None is the bundled version.
-fn binds_list(mariadb: Option<&str>) -> bool {
+/// None is the bundled version, the newest.
+fn mariadb_at_least(mariadb: Option<&str>, version: (u32, u32)) -> bool {
     mariadb.map_or(true, |v| {
         let mut n = v.split('.').map(|p| p.parse::<u32>().unwrap_or(0));
-        (n.next().unwrap_or(0), n.next().unwrap_or(0)) >= (10, 11)
+        (n.next().unwrap_or(0), n.next().unwrap_or(0)) >= version
     })
 }
 
@@ -556,10 +556,22 @@ fn vars(paths: &Paths, settings: &Settings) -> Vec<(&'static str, String)> {
         ),
         (
             "{db_bind}",
-            if ipv6_loopback() && binds_list(settings.mariadb_version.as_deref()) {
+            // A list from 10.11 on.
+            if ipv6_loopback() && mariadb_at_least(settings.mariadb_version.as_deref(), (10, 11)) {
                 "127.0.0.1,::1"
             } else {
                 "127.0.0.1"
+            }
+            .to_string(),
+        ),
+        (
+            "{db_collations}",
+            // From 11.2 on, CREATE DATABASE ... CHARACTER SET utf8mb4 takes its collation
+            // from here rather than collation-server, and 11.5 made that uca1400_ai_ci.
+            if mariadb_at_least(settings.mariadb_version.as_deref(), (11, 2)) {
+                "character_set_collations = utf8mb4=utf8mb4_unicode_ci"
+            } else {
+                ""
             }
             .to_string(),
         ),
@@ -733,12 +745,14 @@ mod tests {
     }
 
     #[test]
-    fn bind_list_only_from_mariadb_10_11() {
-        assert!(binds_list(None));
-        assert!(binds_list(Some("10.11.14")));
-        assert!(binds_list(Some("12.3.4")));
-        assert!(!binds_list(Some("10.6.21")));
-        assert!(!binds_list(Some("10.5.27")));
+    fn mariadb_versions_compare_by_number() {
+        let at_least = |v| mariadb_at_least(v, (10, 11));
+        assert!(at_least(None));
+        assert!(at_least(Some("10.11.14")));
+        assert!(at_least(Some("12.3.4")));
+        assert!(!at_least(Some("10.6.21")));
+        assert!(!at_least(Some("10.5.27")));
+        assert!(!mariadb_at_least(Some("11.1.6"), (11, 2)));
     }
 
     #[test]

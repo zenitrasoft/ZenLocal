@@ -717,6 +717,12 @@ mod tests {
         let result = std::panic::catch_unwind(|| {
             sql(&paths, "DROP DATABASE test");
             assert_eq!(create(&paths).unwrap().name, None, "nothing to back up yet");
+            sql(&paths, "CREATE DATABASE c CHARACTER SET utf8mb4");
+            assert_eq!(
+                sql(&paths, "SELECT DEFAULT_COLLATION_NAME FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = 'c'"),
+                "utf8mb4_unicode_ci"
+            );
+            sql(&paths, "DROP DATABASE c");
 
             sql(&paths, "CREATE DATABASE shop; CREATE TABLE shop.items (name VARCHAR(20)); INSERT INTO shop.items VALUES ('çay')");
             sql(
