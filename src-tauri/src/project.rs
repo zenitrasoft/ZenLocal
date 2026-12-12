@@ -55,7 +55,9 @@ pub fn database(dir: &Path) -> Option<String> {
     } else if let Some(text) = read(LARAVEL) {
         let mysql =
             env_value(&text, "DB_CONNECTION").is_some_and(|c| c == "mysql" || c == "mariadb");
-        env_value(&text, "DB_DATABASE").filter(|_| mysql)
+        // DB_URL overrides DB_DATABASE, and a copy would keep using its database.
+        let url = env_value(&text, "DB_URL").is_some_and(|u| !u.is_empty());
+        env_value(&text, "DB_DATABASE").filter(|_| mysql && !url)
     } else if let Some(text) = read(MYBB) {
         quoted_after(&text, "['database']['database']")
     } else {
@@ -101,6 +103,17 @@ fn split_port(host: &str, default: u16) -> (&str, u16) {
         Some((name, p)) if !p.contains(':') => (name, port(p)),
         _ => (host, default),
     }
+}
+
+/// The config is for a MySQL database that ZenLocal can't copy, because the name couldn't
+/// be read or it is on another server. A copy of the folder would share it.
+pub fn shared_database(dir: &Path, db_port: u16) -> bool {
+    let mysql = dir.join(WORDPRESS).is_file()
+        || dir.join(MYBB).is_file()
+        || fs::read_to_string(dir.join(LARAVEL)).is_ok_and(|text| {
+            env_value(&text, "DB_CONNECTION").is_some_and(|c| c == "mysql" || c == "mariadb")
+        });
+    mysql && !(database(dir).is_some() && uses_this_server(dir, db_port))
 }
 
 /// The other projects whose config names `db`.
@@ -289,11 +302,14 @@ fn free_database(paths: &Paths, project: &str) -> Result<String, String> {
 
 /// Copies the project folder and its database, if it has one. MariaDB must be
 /// running. If anything fails, the new folder and database are removed again.
-pub fn copy(paths: &Paths, from: &Path, to: &Path, url: &str) -> Result<(), String> {
-    let old_db = database(from);
+pub fn copy(paths: &Paths, from: &Path, to: &Path, url: &str, db_port: u16) -> Result<(), String> {
+    let old_db = database(from).filter(|_| uses_this_server(from, db_port));
     if let Err(e) = copy_dir(from, to) {
         let _ = fs::remove_dir_all(to);
         return Err(format!("Couldn't copy the folder: {}", crate::io_text(e)));
+    }
+    if to.join("artisan").is_file() {
+        clear_laravel_caches(to);
     }
     let Some(old_db) = old_db else {
         return Ok(());
@@ -331,6 +347,18 @@ pub fn copy(paths: &Paths, from: &Path, to: &Path, url: &str) -> Result<(), Stri
         let _ = fs::remove_dir_all(to);
     }
     result
+}
+
+/// `artisan config:cache` and `optimize` leave these behind. Laravel then ignores .env, and
+/// the cached paths point into the original folder.
+fn clear_laravel_caches(dir: &Path) {
+    let cache = dir.join("bootstrap").join("cache");
+    for entry in fs::read_dir(&cache).into_iter().flatten().flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name == "config.php" || name == "events.php" || name.starts_with("routes-") {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
 }
 
 fn drop_database(paths: &Paths, db: &str) {
@@ -431,6 +459,53 @@ mod tests {
             "a Docker service name"
         );
         assert!(!env("DB_HOST=127.0.0.1\nDB_PORT=3307\n"));
+    }
+
+    #[test]
+    fn copies_that_would_share_the_database_are_flagged() {
+        let env = |text: &str| dir_with("zenlocal-shared-env", LARAVEL, text);
+        assert!(!shared_database(
+            &env("DB_CONNECTION=mysql\nDB_DATABASE=shop\n"),
+            3306
+        ));
+        assert!(!shared_database(&env("DB_CONNECTION=sqlite\n"), 3306));
+        let url = env("DB_CONNECTION=mysql\nDB_URL=mysql://root@127.0.0.1/shop\nDB_DATABASE=x\n");
+        assert_eq!(database(&url), None);
+        assert!(shared_database(&url, 3306));
+        assert!(shared_database(&env("DB_CONNECTION=mysql\n"), 3306));
+        let wp = "<?php\ndefine( 'DB_NAME', 'blog' );\ndefine( 'DB_HOST', 'db.example.com' );\n";
+        assert!(shared_database(
+            &dir_with("zenlocal-shared-wp", WORDPRESS, wp),
+            3306
+        ));
+    }
+
+    #[test]
+    fn a_copied_laravel_app_drops_its_config_cache() {
+        let from = dir_with(
+            "zenlocal-copy-from",
+            "bootstrap/cache/config.php",
+            "<?php return [];",
+        );
+        for file in [
+            "artisan",
+            "bootstrap/cache/routes-v7.php",
+            "bootstrap/cache/packages.php",
+        ] {
+            fs::write(from.join(file), "").unwrap();
+        }
+        fs::write(from.join(LARAVEL), "DB_CONNECTION=sqlite\n").unwrap();
+        let to = std::env::temp_dir().join("zenlocal-copy-to");
+        let _ = fs::remove_dir_all(&to);
+        let paths = Paths::new(Path::new("").into(), std::env::temp_dir());
+
+        copy(&paths, &from, &to, "http://copy.localhost", 3306).unwrap();
+
+        let cache = to.join("bootstrap/cache");
+        assert!(!cache.join("config.php").exists() && !cache.join("routes-v7.php").exists());
+        assert!(cache.join("packages.php").exists());
+        assert!(from.join("bootstrap/cache/config.php").exists());
+        let _ = fs::remove_dir_all(&to);
     }
 
     #[test]
@@ -602,7 +677,14 @@ mod tests {
             sql("CREATE DATABASE blog_copy");
 
             let copy = www.join("blog-copy");
-            super::copy(&paths, &blog, &copy, "https://blog-copy.test/").unwrap();
+            super::copy(
+                &paths,
+                &blog,
+                &copy,
+                "https://blog-copy.test/",
+                settings.db_port,
+            )
+            .unwrap();
             assert_eq!(
                 fs::read(copy.join("wp-content").join("photo.jpg")).unwrap(),
                 [1, 2, 3]
@@ -624,7 +706,8 @@ mod tests {
                 &paths,
                 &broken,
                 &www.join("broken-copy"),
-                "https://broken-copy.test/"
+                "https://broken-copy.test/",
+                settings.db_port,
             )
             .is_err());
             assert!(!www.join("broken-copy").exists());

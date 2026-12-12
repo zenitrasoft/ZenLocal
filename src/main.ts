@@ -1399,6 +1399,7 @@ restoreDialog.querySelector('form')!.addEventListener('submit', async (e) => {
 interface ProjectInfo {
   database: string | null;
   database_users: string[];
+  shares_database: boolean;
   copy_name: string;
 }
 
@@ -1456,7 +1457,9 @@ $('#menu-copy').addEventListener('click', async () => {
   copyName.value = info.copy_name;
   $('#copy-hint').textContent = info.database
     ? `Its database ${info.database} is copied too, and the copy gets its own address and database.`
-    : 'The folder is copied with everything in it.';
+    : info.shares_database
+      ? `The folder is copied with everything in it. ZenLocal can't tell which database ${name} uses on this server, so the copy will use the same one.`
+      : 'The folder is copied with everything in it.';
   $('#copy-error').textContent = '';
   copyDialog.showModal();
   copyName.select();

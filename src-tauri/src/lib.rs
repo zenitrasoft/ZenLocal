@@ -1060,6 +1060,8 @@ struct ProjectInfo {
     database: Option<String>,
     /// Other projects whose config names the same database.
     database_users: Vec<String>,
+    /// A copy would keep using the same database.
+    shares_database: bool,
     copy_name: String,
 }
 
@@ -1082,6 +1084,7 @@ async fn project_info(name: String, state: State<'_, AppState>) -> Result<Projec
             .map(|db| project::database_users(&www, db, &name))
             .unwrap_or_default(),
         database,
+        shares_database: project::shared_database(&dir, db_port),
         copy_name,
     })
 }
@@ -1097,7 +1100,7 @@ async fn copy_project(name: String, to: String, state: State<'_, AppState>) -> R
     let url = project_url(&to, tld(&settings, &state), &settings);
     {
         let _busy = state.backup.lock().unwrap();
-        project::copy(&state.paths, &from, &dir, &url)?;
+        project::copy(&state.paths, &from, &dir, &url, settings.db_port)?;
     }
     let _ = sync_hosts(&state, &settings);
     Ok(())
