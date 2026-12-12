@@ -14,13 +14,21 @@
     "version": "12.3.4",
     "url": "https://downloads.mariadb.org/rest-api/mariadb/12.3.4/mariadb-12.3.4-winx64.zip",
     "sha256": "178020ae8ff7d0caf77b5a3ad7e33e574e13001352d31b02503f97224e4b1f77",
-    "strip": "mariadb-12.3.4-winx64"
+    "strip": "mariadb-12.3.4-winx64",
+    "source": {
+      "url": "https://archive.mariadb.org/mariadb-12.3.4/source/mariadb-12.3.4.tar.gz",
+      "sha256": "75aae4d48df905734e24a85b955bbcdc43f4b122b450bc4ad2bc92f5d1ac578d"
+    }
   },
   "phpmyadmin": {
     "version": "5.2.3",
     "url": "https://files.phpmyadmin.net/phpMyAdmin/5.2.3/phpMyAdmin-5.2.3-all-languages.zip",
     "sha256": "2d2e13c735366d318425c78e4ee2cc8fc648d77faba3ddea2cd516e43885733f",
-    "strip": "phpMyAdmin-5.2.3-all-languages"
+    "strip": "phpMyAdmin-5.2.3-all-languages",
+    "source": {
+      "url": "https://files.phpmyadmin.net/phpMyAdmin/5.2.3/phpMyAdmin-5.2.3-source.tar.xz",
+      "sha256": "df1e7a4363db80af7916f4c6b7ceb25457baf50b3647c05b48ef59199be075e0"
+    }
   },
   "adminer": {
     "version": "6.3.2",

@@ -14,6 +14,8 @@ const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const stack = join(root, 'stack');
 const out = join(root, 'THIRD-PARTY-NOTICES.txt');
 const LICENSE_FILE = /^(licen[cs]e|copying|notice|copyright)/i;
+const REPO = 'zenitrasoft/ZenLocal';
+const appVersion = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')).version;
 
 function fail(msg) {
   console.error(msg);
@@ -23,6 +25,7 @@ function fail(msg) {
 const text = (file) => readFileSync(file, 'utf8').replace(/\r\n/g, '\n').trim();
 
 // Everything stack.json fetches has to be here, so a new program can't ship without its notice.
+// A program whose source has to ship with it names its archive in stack.json instead.
 const PROGRAMS = {
   apache: {
     name: 'Apache HTTP Server',
@@ -42,14 +45,11 @@ const PROGRAMS = {
     name: 'MariaDB Server',
     license: 'GPL-2.0',
     build: 'Windows build by the MariaDB Foundation',
-    source: (v) => `https://archive.mariadb.org/mariadb-${v}/source/mariadb-${v}.tar.gz`,
     files: ['mariadb/COPYING', 'mariadb/THIRDPARTY'],
   },
   phpmyadmin: {
     name: 'phpMyAdmin',
     license: 'GPL-2.0',
-    source: (v) =>
-      `https://github.com/phpmyadmin/phpmyadmin/archive/refs/tags/RELEASE_${v.replaceAll('.', '_')}.tar.gz`,
     files: ['phpmyadmin/LICENSE'],
   },
   adminer: {
@@ -95,14 +95,18 @@ function programs() {
   const fetched = JSON.parse(readFileSync(join(root, 'stack.json'), 'utf8'));
   const unknown = Object.keys(fetched).filter((k) => !PROGRAMS[k]);
   if (unknown.length) fail(`No notice for ${unknown.join(', ')} in scripts/notices.mjs.`);
-  return Object.entries(fetched).map(([key, { version }]) => {
+  return Object.entries(fetched).map(([key, { version, source }]) => {
     const p = PROGRAMS[key];
+    if (!source && !p.source) fail(`No source for ${key} in stack.json or scripts/notices.mjs.`);
     for (const f of p.files) {
       if (!existsSync(join(stack, f))) fail(`stack\\${f} is missing, run npm run fetch-stack.`);
     }
     const lines = [`${p.name} ${version}`, `  License: ${p.license}`];
     if (p.build) lines.push(`  ${p.build}`);
-    lines.push(`  Source: ${p.source(version)}`);
+    lines.push(`  Source: ${source?.url ?? p.source(version)}`);
+    if (source) {
+      lines.push(`  Also attached to this release: https://github.com/${REPO}/releases/tag/v${appVersion}`);
+    }
     const shipped = p.files.filter((f) => !f.endsWith('.phar') && !f.endsWith('.php') && !f.endsWith('.pem'));
     if (shipped.length) {
       lines.push(`  License text: ${shipped.map((f) => `stack\\${f.replaceAll('/', '\\')}`).join(', ')}`);
@@ -206,9 +210,8 @@ function heading(title) {
   return `${title}\n${'='.repeat(title.length)}\n`;
 }
 
-const version = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')).version;
 const notices = [
-  `ZenLocal ${version} third-party notices`,
+  `ZenLocal ${appVersion} third-party notices`,
   '',
   'ZenLocal is licensed under the GNU General Public License v3.0 only, see LICENSE.',
   'It ships the programs below, each under its own license, and is built from the',

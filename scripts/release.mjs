@@ -1,4 +1,5 @@
-// Builds the signed installer and the updater's latest.json.
+// Builds the signed installer and the updater's latest.json, and puts the source archives
+// of the GPL-2.0 programs in stack.json next to them.
 //
 //   npm run release            build into release/<version>/
 //   npm run release publish    upload that folder as a GitHub release
@@ -13,6 +14,7 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSyn
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { fetchSources, sourceArchives } from './sources.mjs';
 
 const REPO = 'zenitrasoft/ZenLocal';
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -81,6 +83,7 @@ async function build() {
   if (!existsSync(join(root, 'stack', 'versions.json'))) fail('stack\\ is missing, run npm run fetch-stack first.');
   const notices = spawnSync('node', [join(root, 'scripts', 'notices.mjs'), '--check'], { stdio: 'inherit' });
   if (notices.status !== 0) process.exit(1);
+  await fetchSources(sourceArchives(), join(root, '.cache', 'source'), out).catch((e) => fail(e.message));
 
   const password =
     process.env.TAURI_SIGNING_PRIVATE_KEY_PASSWORD ?? (await askHidden('Updater key password: '));
@@ -134,7 +137,8 @@ async function build() {
 }
 
 function publish() {
-  for (const f of [exe, 'latest.json']) {
+  const files = [exe, 'latest.json', ...sourceArchives().map((a) => a.file)];
+  for (const f of files) {
     if (!existsSync(join(out, f))) fail(`Missing ${join(out, f)}, run npm run release first.`);
   }
   const run = spawnSync(
@@ -144,8 +148,7 @@ function publish() {
       '--repo', REPO,
       '--title', `ZenLocal ${version}`,
       '--notes', notes(),
-      join(out, exe),
-      join(out, 'latest.json'),
+      ...files.map((f) => join(out, f)),
     ],
     { stdio: 'inherit' },
   );
