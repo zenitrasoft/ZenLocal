@@ -162,12 +162,21 @@ korudu" uyarısı gösterebilir. **Ek bilgi**'ye, ardından
 Bir [issue](https://github.com/zenitrasoft/ZenLocal/issues) açın. Başlamayan
 bir sunucu varsa yanındaki log düğmesine tıklayıp orada yazanları da ekleyin.
 
+## Kaynaktan derleme
+
+[BUILDING.md](BUILDING.md) dosyasına bakın (İngilizce).
+
 ## Lisans
 
-ZenLocal ücretsiz ve özgür bir yazılımdır, GNU General Public License v3.0 ile
-lisanslanır (LICENSE dosyasına bakın). ZenLocal adı ve logosu ZenitraSoft'a
-aittir ve lisansın kapsamında değildir. İçindeki programlar kendi lisanslarıyla
-gelir: Apache License 2.0 (Apache), PHP License (PHP), GPL v2 (MariaDB,
-phpMyAdmin), Apache 2.0 ya da GPL v2 (Adminer), MIT (Composer, Mailpit).
+ZenLocal ücretsiz ve özgür bir yazılımdır, yalnızca GNU General Public License
+v3.0 ile lisanslanır ([LICENSE](LICENSE) dosyasına bakın). ZenLocal adı ve
+logosu ZenitraSoft'a aittir ve lisansın kapsamında değildir.
+
+İçindeki programlar kendi lisanslarıyla gelir: Apache License 2.0 (Apache), PHP
+License (PHP), GPL v2 (MariaDB, phpMyAdmin), Apache 2.0 ya da GPL v2 (Adminer),
+MIT (Composer, Mailpit). [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt)
+bunları kaynaklarıyla ve ZenLocal'ın derlendiği kütüphanelerle birlikte
+listeler; ZenLocal.exe'nin yanına da kurulur. MariaDB ve phpMyAdmin'in kaynak
+kodu her yayına eklenir.
 
 © 2026 ZenitraSoft
