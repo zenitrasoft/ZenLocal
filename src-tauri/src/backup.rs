@@ -10,7 +10,8 @@ use std::time::{Duration, SystemTime};
 
 use serde::Serialize;
 
-use crate::config::Paths;
+use crate::config::{Paths, Settings};
+use crate::service::{Service, Services};
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
@@ -505,11 +506,29 @@ pub fn set_aside_data(paths: &Paths, why: &str) -> Result<PathBuf, String> {
     Ok(aside)
 }
 
+/// Moves the datadir aside and starts MariaDB on a new one. If it won't start, the datadir
+/// goes back. Otherwise the next start would quietly set up an empty server in its place.
+pub fn start_on_new_data(
+    paths: &Paths,
+    services: &mut Services,
+    settings: &Settings,
+) -> Result<PathBuf, String> {
+    let aside = set_aside_data(paths, "broken")?;
+    if let Err(e) = services.start(Service::Mariadb, paths, settings) {
+        services.stop(Service::Mariadb, paths);
+        let data = paths.data();
+        let _ = fs::remove_dir_all(&data);
+        return Err(match crate::rename(&aside, &data) {
+            Ok(()) => format!("{}\nThe data was left as it was.", e.message),
+            Err(_) => format!("{}\nThe old data is in {}.", e.message, aside.display()),
+        });
+    }
+    Ok(aside)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::Settings;
-    use crate::service::{Service, Services};
     use tauri::async_runtime::block_on;
 
     fn temp_paths(name: &str) -> Paths {
@@ -701,6 +720,49 @@ mod tests {
         if let Err(e) = result {
             std::panic::resume_unwind(e);
         }
+    }
+
+    #[test]
+    #[ignore = "needs MariaDB from `npm run fetch-stack`"]
+    fn recovery_puts_the_data_back_when_mariadb_wont_start() {
+        let paths = temp_paths("zenlocal-recover-test");
+        let settings = Settings {
+            db_port: 3320,
+            ..Default::default()
+        };
+        let mut services = Services::default();
+        services.start(Service::Mariadb, &paths, &settings).unwrap();
+        sql(&paths, "CREATE DATABASE shop");
+        services.stop(Service::Mariadb, &paths);
+        // mariadbd refuses to run with a setting it doesn't know, after the new datadir is
+        // already set up.
+        let bad = paths.conf().join("my.d").join("bad.cnf");
+        fs::write(&bad, "[mysqld]\nno_such_setting = 1\n").unwrap();
+
+        let result = start_on_new_data(&paths, &mut services, &settings);
+
+        let running = services.is_running(Service::Mariadb);
+        services.stop_all(&paths);
+        let err = result.unwrap_err();
+        assert!(!running);
+        assert!(
+            paths.data().join("shop").is_dir(),
+            "the data didn't come back: {err}"
+        );
+        assert!(err.contains("left as it was"), "{err}");
+        let left: Vec<String> = fs::read_dir(paths.data().parent().unwrap())
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert!(!left.iter().any(|n| n.contains("-broken-")), "{left:?}");
+
+        fs::remove_file(&bad).unwrap();
+        services.start(Service::Mariadb, &paths, &settings).unwrap();
+        let shop = std::panic::catch_unwind(|| sql(&paths, "SHOW DATABASES LIKE 'shop'"));
+        services.stop_all(&paths);
+        assert_eq!(shop.unwrap(), "shop");
+        let _ = fs::remove_dir_all(&paths.root);
     }
 
     #[test]

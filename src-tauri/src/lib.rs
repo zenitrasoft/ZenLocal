@@ -1397,17 +1397,7 @@ async fn recover_database(state: State<'_, AppState>) -> Result<String, StartErr
 
     let mut services = state.services.lock().unwrap();
     services.stop(Service::Mariadb, &state.paths);
-    let aside = backup::set_aside_data(&state.paths, "broken").map_err(fail)?;
-    if let Err(e) = services.start(Service::Mariadb, &state.paths, &settings) {
-        // Otherwise the next start would quietly set up an empty server in its place.
-        services.stop(Service::Mariadb, &state.paths);
-        let data = state.paths.data();
-        let _ = fs::remove_dir_all(&data);
-        return Err(fail(match rename(&aside, &data) {
-            Ok(()) => format!("{}\nThe data was left as it was.", e.message),
-            Err(_) => format!("{}\nThe old data is in {}.", e.message, aside.display()),
-        }));
-    }
+    let aside = backup::start_on_new_data(&state.paths, &mut services, &settings).map_err(fail)?;
     drop(services);
 
     let dbs = backup::list(&state.paths)
