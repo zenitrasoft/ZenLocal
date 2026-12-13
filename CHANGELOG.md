@@ -7,6 +7,8 @@
 - New project names have to work as addresses. Spaces and underscores turn into dashes, so a WordPress site called `my_blog` no longer opens broken at `localhost/my_blog/`.
 - Turning on "In terminals" can no longer replace your PATH when Windows fails to read it.
 - Phone sharing shows the Wi-Fi or Ethernet address while a VPN is on.
+- Phone sharing says when Windows Firewall keeps other devices away from Apache, and can allow it after a Windows prompt.
+- Installing an update waits for a running backup or import, and names the terminal programs to close first. If the installer doesn't start, the servers come back on and the download is kept.
 
 ## 1.0.1
 
