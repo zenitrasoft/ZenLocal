@@ -604,13 +604,18 @@ async function openShare(name: string) {
 async function checkFirewall(name: string) {
   const profile = await invoke<string | null>('share_blocked').catch(() => null);
   if (!profile || sharing !== name || !shareDialog.open) return;
-  const box = $('#share-firewall');
-  box.replaceChildren(
+  firewallWarning(
     `Windows Firewall blocks Apache on this ${profile.toLowerCase()} network, so the address doesn't open on other devices.`,
+  );
+  $('#share-firewall').hidden = false;
+}
+
+function firewallWarning(text: string) {
+  $('#share-firewall').replaceChildren(
+    text,
     document.createElement('br'),
     button('Allow Apache', allowSharing),
   );
-  box.hidden = false;
 }
 
 async function allowSharing() {
@@ -620,7 +625,8 @@ async function allowSharing() {
     await invoke('allow_sharing');
     box.textContent = 'Apache is allowed now. Open the address on the phone again.';
   } catch (e) {
-    box.textContent = String(e);
+    // The user may have declined by mistake, so let them try again.
+    firewallWarning(String(e));
   }
 }
 
