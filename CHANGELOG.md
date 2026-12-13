@@ -3,9 +3,10 @@
 ## 1.0.2
 
 - Folders with capitals in their name, such as a `git clone` of `ShopApi`, open instead of answering 400 Bad Request.
+- A project added while Apache runs opens from a bookmark or an editor link too, not only from the panel. Apache restarts by itself within a few seconds, so a Laravel app is served from `public` right away.
 - A PHP warning shown before a redirect no longer stops it with "headers already sent". PHP now buffers output as hosts do.
 - New project names have to work as addresses. Spaces and underscores turn into dashes, so a WordPress site called `my_blog` no longer opens broken at `localhost/my_blog/`.
-- Turning on "In terminals" can no longer replace your PATH when Windows fails to read it.
+- Turning on "In terminals" can no longer replace your PATH when Windows fails to read it, and turning it off leaves PATH exactly as it was.
 - Phone sharing shows the Wi-Fi or Ethernet address while a VPN is on.
 - Phone sharing says when Windows Firewall keeps other devices away from Apache, and can allow it after a Windows prompt.
 - Installing an update waits for a running backup or import, and names the terminal programs to close first. If the installer doesn't start, the servers come back on and the download is kept.
