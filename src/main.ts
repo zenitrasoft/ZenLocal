@@ -1671,10 +1671,17 @@ function downloadUpdate() {
 
 function installUpdate() {
   if (!update) return;
+  const ready = update;
   busy = `Installing ZenLocal ${update.version}...`;
   update = null;
-  // On success the process exits and the installer takes over.
-  run(() => invoke('install_update'));
+  // On success the process exits and the installer takes over. Otherwise the update is
+  // still downloaded and the banner comes back.
+  run(() =>
+    invoke('install_update').catch((e) => {
+      update = ready;
+      throw e;
+    }),
+  );
 }
 
 let lastCheck = 0;

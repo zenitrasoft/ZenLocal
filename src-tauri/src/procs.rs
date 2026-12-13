@@ -99,7 +99,20 @@ const SERVERS: [&str; 3] = ["httpd.exe", "mariadbd.exe", "mailpit.exe"];
 /// Only processes whose image is under `stack` or `root` count, so another Apache or
 /// MySQL install on the machine is never touched.
 fn leftovers(paths: &Paths) -> Vec<(u32, String)> {
-    let ours = our_dirs(paths);
+    running_from(&our_dirs(paths), |name, _| SERVERS.contains(&name))
+}
+
+/// Programs from `stack` that ZenLocal didn't start, such as PHP or Composer run from a
+/// terminal. Windows locks their files, so an update can't replace them.
+pub fn others_in_stack(paths: &Paths) -> Vec<(u32, String)> {
+    let me = std::process::id();
+    running_from(&stack_dirs(paths), |name, parent| {
+        !SERVERS.contains(&name) && parent != me
+    })
+}
+
+/// Called with the lowercase file name and the parent's pid.
+fn running_from(dirs: &[String], wanted: impl Fn(&str, u32) -> bool) -> Vec<(u32, String)> {
     let mut found = Vec::new();
     unsafe {
         let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
@@ -114,10 +127,10 @@ fn leftovers(paths: &Paths) -> Vec<(u32, String)> {
         while more {
             let len = entry.szExeFile.iter().position(|&c| c == 0).unwrap_or(0);
             let name = String::from_utf16_lossy(&entry.szExeFile[..len]).to_lowercase();
-            if SERVERS.contains(&name.as_str()) {
+            if wanted(&name, entry.th32ParentProcessID) {
                 if let Some(exe) = image(entry.th32ProcessID) {
                     let exe = exe.to_lowercase();
-                    if ours.iter().any(|dir| exe.starts_with(dir.as_str())) {
+                    if dirs.iter().any(|dir| exe.starts_with(dir.as_str())) {
                         found.push((entry.th32ProcessID, name));
                     }
                 }
@@ -159,7 +172,13 @@ pub fn is_ours(pid: u32, exe: &str, paths: &Paths) -> bool {
 /// A process started through the junction of config::ascii_stack has the real path as its
 /// image name, so the folder the junction points to counts too.
 fn our_dirs(paths: &Paths) -> Vec<String> {
-    let mut dirs = vec![plain(&paths.stack), plain(&paths.root)];
+    let mut dirs = stack_dirs(paths);
+    dirs.push(plain(&paths.root));
+    dirs
+}
+
+fn stack_dirs(paths: &Paths) -> Vec<String> {
+    let mut dirs = vec![plain(&paths.stack)];
     if let Ok(real) = std::fs::canonicalize(&paths.stack) {
         dirs.push(plain(&real));
     }
@@ -253,5 +272,61 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
         assert!(found.iter().any(|(pid, _)| *pid == child.id()), "{found:?}");
         assert!(ours);
+    }
+
+    #[test]
+    fn programs_run_from_a_terminal_hold_up_an_update() {
+        let base = std::env::temp_dir().join("zenlocal-procs-others");
+        let _ = std::fs::remove_dir_all(&base);
+        let (stack, root) = (base.join("stack"), base.join("root"));
+        let ping = PathBuf::from(std::env::var("SystemRoot").unwrap())
+            .join("System32")
+            .join("PING.EXE");
+        for dir in ["php", "mailpit"] {
+            std::fs::create_dir_all(stack.join(dir)).unwrap();
+        }
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::copy(&ping, stack.join("php").join("php.exe")).unwrap();
+        std::fs::copy(&ping, stack.join("mailpit").join("mailpit.exe")).unwrap();
+
+        // As from a terminal, so their parent is cmd and not this process.
+        let from_terminal = |dir: &str, exe: &str| {
+            Command::new("cmd")
+                .args(["/C", &format!(".\\{exe}"), "-n", "60", "127.0.0.1"])
+                .current_dir(stack.join(dir))
+                .stdout(std::process::Stdio::null())
+                .spawn()
+                .unwrap()
+        };
+        let terminals = [
+            from_terminal("php", "php.exe"),
+            from_terminal("mailpit", "mailpit.exe"),
+        ];
+        let mut ours = Command::new(stack.join("php").join("php.exe"))
+            .args(["-n", "60", "127.0.0.1"])
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+
+        let paths = Paths::new(stack.clone(), root);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut found = others_in_stack(&paths);
+        while found.is_empty() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(100));
+            found = others_in_stack(&paths);
+        }
+        for terminal in &terminals {
+            let _ = Command::new("taskkill")
+                .args(["/PID", &terminal.id().to_string(), "/T", "/F"])
+                .stdout(std::process::Stdio::null())
+                .status();
+        }
+        let _ = ours.kill();
+        let _ = ours.wait();
+        std::thread::sleep(Duration::from_millis(300));
+        let _ = std::fs::remove_dir_all(&base);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0].1, "php.exe");
+        assert_ne!(found[0].0, ours.id());
     }
 }

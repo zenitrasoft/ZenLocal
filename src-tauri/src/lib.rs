@@ -1556,19 +1556,63 @@ async fn download_update(
 
 // Has to be async. Sync commands run on the main thread, and stop_all blocks.
 #[tauri::command]
-async fn install_update(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+async fn install_update(app: AppHandle) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        install_downloaded(&app)?;
+        app.restart()
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Starting the installer ends this process. An error means it didn't start: the servers
+/// run as before and the update is still downloaded.
+fn install_downloaded(app: &AppHandle) -> Result<(), String> {
+    let state = app.state::<AppState>();
+    // A backup, restore, import or copy finishes first. Poisoning only means one panicked.
+    let _busy = state.backup.lock();
+    // The installer overwrites everything in the stack folder, and Windows locks the files
+    // of programs running from it.
+    let others = procs::others_in_stack(&state.paths);
+    if !others.is_empty() {
+        let list: Vec<String> = others
+            .iter()
+            .map(|(pid, name)| format!("{name} (PID {pid})"))
+            .collect();
+        return Err(format!(
+            "Close {} first: the update can't replace ZenLocal's files while they are in use. \
+             Usually that is PHP, Composer or MariaDB running in a terminal.",
+            list.join(", ")
+        ));
+    }
     let (update, bytes) = state
         .downloaded
         .lock()
         .unwrap()
         .take()
         .ok_or("The update isn't downloaded yet.")?;
-    // The installer overwrites the server binaries, and Windows locks them while they run.
-    state.services.lock().unwrap().stop_all(&state.paths);
-    update
-        .install(bytes)
-        .map_err(|e| format!("Couldn't start the installer: {e}"))?;
-    app.restart();
+
+    let was_running: Vec<Service> = {
+        let mut services = state.services.lock().unwrap();
+        let running = [Service::Mariadb, Service::Apache]
+            .into_iter()
+            .filter(|&svc| services.is_running(svc))
+            .collect();
+        services.stop_all(&state.paths);
+        running
+    };
+    let Err(e) = update.install(&bytes) else {
+        return Ok(());
+    };
+
+    let settings = state.settings.lock().unwrap().clone();
+    let mut services = state.services.lock().unwrap();
+    for svc in was_running {
+        let _ = services.start(svc, &state.paths, &settings);
+    }
+    drop(services);
+    *state.downloaded.lock().unwrap() = Some((update, bytes));
+    Err(format!("Couldn't start the installer: {e}"))
 }
 
 fn show_window(app: &AppHandle) {
