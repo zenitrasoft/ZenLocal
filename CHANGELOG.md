@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.0.2
+
+- Folders with capitals in their name, such as a `git clone` of `ShopApi`, open instead of answering 400 Bad Request.
+- A PHP warning shown before a redirect no longer stops it with "headers already sent". PHP now buffers output as hosts do.
+- New project names have to work as addresses. Spaces and underscores turn into dashes, so a WordPress site called `my_blog` no longer opens broken at `localhost/my_blog/`.
+- Turning on "In terminals" can no longer replace your PATH when Windows fails to read it.
+- Phone sharing shows the Wi-Fi or Ethernet address while a VPN is on.
+
 ## 1.0.1
 
 ZenLocal is a local PHP server for Windows: Apache, PHP and MariaDB in one small window, with current versions and nothing to configure by hand. This is its first public release.
