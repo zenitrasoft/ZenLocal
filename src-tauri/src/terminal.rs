@@ -6,7 +6,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use windows_sys::Win32::Foundation::LPARAM;
+use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_MORE_DATA, LPARAM};
 use windows_sys::Win32::System::Environment::ExpandEnvironmentStringsW;
 use windows_sys::Win32::System::Registry::{
     RegCloseKey, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW, HKEY,
@@ -111,7 +111,10 @@ pub fn remove_from_path(paths: &Paths) -> Result<(), String> {
 pub fn add(bin: &Path) -> Result<(), String> {
     let key =
         Key::open(HKEY_CURRENT_USER, USER_ENV, KEY_READ | KEY_WRITE).ok_or_else(cant_change)?;
-    let (path, kind) = key.get("Path").unwrap_or((String::new(), REG_EXPAND_SZ));
+    let (path, kind) = key
+        .get("Path")
+        .map_err(|_| cant_change())?
+        .unwrap_or((String::new(), REG_EXPAND_SZ));
     if entries(&path).any(|e| same(e, bin)) {
         return Ok(());
     }
@@ -129,7 +132,7 @@ pub fn add(bin: &Path) -> Result<(), String> {
 pub fn remove(bin: &Path) -> Result<(), String> {
     let key =
         Key::open(HKEY_CURRENT_USER, USER_ENV, KEY_READ | KEY_WRITE).ok_or_else(cant_change)?;
-    let Some((path, kind)) = key.get("Path") else {
+    let Some((path, kind)) = key.get("Path").map_err(|_| cant_change())? else {
         return Ok(());
     };
     if !entries(&path).any(|e| same(e, bin)) {
@@ -152,8 +155,11 @@ pub fn trust_in_node(ca: &Path, on: bool) {
     let Some(key) = Key::open(HKEY_CURRENT_USER, USER_ENV, KEY_READ | KEY_WRITE) else {
         return;
     };
-    let ours = key.get(NODE_CA).is_some_and(|(v, _)| same(&v, ca));
-    let changed = match (on, key.get(NODE_CA).is_some()) {
+    let Ok(current) = key.get(NODE_CA) else {
+        return;
+    };
+    let ours = current.as_ref().is_some_and(|(v, _)| same(v, ca));
+    let changed = match (on, current.is_some()) {
         (true, false) => key.set(NODE_CA, &ca.display().to_string(), REG_SZ).is_ok(),
         (false, true) if ours => {
             let name = wide(NODE_CA);
@@ -179,7 +185,7 @@ pub fn node_shadowed_by(ours: &Path) -> Option<String> {
 
 fn first_before(bin: &Path, files: &[&str]) -> Option<String> {
     let system = Key::open(HKEY_LOCAL_MACHINE, SYSTEM_ENV, KEY_READ)
-        .and_then(|k| k.get("Path"))
+        .and_then(|k| k.get("Path").ok().flatten())
         .map(|(p, _)| p)
         .unwrap_or_default();
     let user = user_path().map(|(p, _)| p).unwrap_or_default();
@@ -196,7 +202,10 @@ fn first_before(bin: &Path, files: &[&str]) -> Option<String> {
 }
 
 fn user_path() -> Option<(String, u32)> {
-    Key::open(HKEY_CURRENT_USER, USER_ENV, KEY_READ)?.get("Path")
+    Key::open(HKEY_CURRENT_USER, USER_ENV, KEY_READ)?
+        .get("Path")
+        .ok()
+        .flatten()
 }
 
 fn entries(path: &str) -> impl Iterator<Item = &str> {
@@ -261,39 +270,48 @@ impl Key {
     }
 
     /// Returns the raw value, with any %VARS% left unexpanded, and its REG_*
-    /// type.
-    fn get(&self, name: &str) -> Option<(String, u32)> {
+    /// type, or None if there is no such value. Any other failure is an error, so
+    /// an unreadable PATH is never taken for an empty one and written over.
+    fn get(&self, name: &str) -> Result<Option<(String, u32)>, u32> {
         let name = wide(name);
-        let (mut kind, mut size) = (0u32, 0u32);
-        let err = unsafe {
-            RegQueryValueExW(
-                self.0,
-                name.as_ptr(),
-                std::ptr::null(),
-                &mut kind,
-                std::ptr::null_mut(),
-                &mut size,
-            )
-        };
-        if err != 0 {
-            return None;
+        loop {
+            let (mut kind, mut size) = (0u32, 0u32);
+            let err = unsafe {
+                RegQueryValueExW(
+                    self.0,
+                    name.as_ptr(),
+                    std::ptr::null(),
+                    &mut kind,
+                    std::ptr::null_mut(),
+                    &mut size,
+                )
+            };
+            match err {
+                0 => {}
+                ERROR_FILE_NOT_FOUND => return Ok(None),
+                e => return Err(e),
+            }
+            let mut buf = vec![0u16; size as usize / 2 + 1];
+            let err = unsafe {
+                RegQueryValueExW(
+                    self.0,
+                    name.as_ptr(),
+                    std::ptr::null(),
+                    &mut kind,
+                    buf.as_mut_ptr() as *mut u8,
+                    &mut size,
+                )
+            };
+            match err {
+                0 => {}
+                // An installer can make PATH longer between the two calls.
+                ERROR_MORE_DATA => continue,
+                ERROR_FILE_NOT_FOUND => return Ok(None),
+                e => return Err(e),
+            }
+            let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+            return Ok(Some((String::from_utf16_lossy(&buf[..len]), kind)));
         }
-        let mut buf = vec![0u16; size as usize / 2 + 1];
-        let err = unsafe {
-            RegQueryValueExW(
-                self.0,
-                name.as_ptr(),
-                std::ptr::null(),
-                &mut kind,
-                buf.as_mut_ptr() as *mut u8,
-                &mut size,
-            )
-        };
-        if err != 0 {
-            return None;
-        }
-        let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
-        Some((String::from_utf16_lossy(&buf[..len]), kind))
     }
 
     fn set(&self, name: &str, value: &str, kind: u32) -> Result<(), String> {
@@ -334,5 +352,27 @@ mod tests {
         assert!(!same(r"C:\ZenLocal\bin2", bin));
         let found: Vec<_> = entries(r"C:\a;;  C:\ZenLocal\bin ;").collect();
         assert_eq!(found, [r"C:\a", r"C:\ZenLocal\bin"]);
+    }
+
+    #[test]
+    fn a_missing_value_reads_as_none_and_a_long_one_whole() {
+        let sub = r"Software\ZenLocal-test";
+        let reg = |args: &[&str]| {
+            std::process::Command::new("reg")
+                .args(args)
+                .output()
+                .unwrap()
+        };
+        reg(&["add", &format!(r"HKCU\{sub}"), "/f"]);
+        let key = Key::open(HKEY_CURRENT_USER, sub, KEY_READ | KEY_WRITE).unwrap();
+        let missing = key.get("Path");
+        let long = r"C:\Some\Tool;".repeat(500);
+        key.set("Path", &long, REG_EXPAND_SZ).unwrap();
+        let read = key.get("Path");
+        drop(key);
+        reg(&["delete", &format!(r"HKCU\{sub}"), "/f"]);
+
+        assert_eq!(missing, Ok(None));
+        assert_eq!(read, Ok(Some((long, REG_EXPAND_SZ))));
     }
 }
