@@ -118,13 +118,7 @@ pub fn add(bin: &Path) -> Result<(), String> {
     if entries(&path).any(|e| same(e, bin)) {
         return Ok(());
     }
-    let path = path.trim_end_matches(';');
-    let path = if path.is_empty() {
-        bin.display().to_string()
-    } else {
-        format!("{path};{}", bin.display())
-    };
-    key.set("Path", &path, kind)?;
+    key.set("Path", &with(&path, bin), kind)?;
     tell_windows();
     Ok(())
 }
@@ -138,12 +132,28 @@ pub fn remove(bin: &Path) -> Result<(), String> {
     if !entries(&path).any(|e| same(e, bin)) {
         return Ok(());
     }
-    // Split by hand rather than with entries(), so the rest of PATH, empty
-    // entries included, stays exactly as it was.
-    let kept: Vec<&str> = path.split(';').filter(|e| !same(e.trim(), bin)).collect();
-    key.set("Path", &kept.join(";"), kind)?;
+    key.set("Path", &without(&path, bin), kind)?;
     tell_windows();
     Ok(())
+}
+
+/// A trailing separator moves behind the new entry, so without() gives back the same PATH.
+fn with(path: &str, bin: &Path) -> String {
+    let bin = bin.display();
+    if path.is_empty() {
+        bin.to_string()
+    } else if path.ends_with(';') {
+        format!("{path}{bin};")
+    } else {
+        format!("{path};{bin}")
+    }
+}
+
+/// Split by hand rather than with entries(), so the rest of PATH, empty entries included,
+/// stays exactly as it was.
+fn without(path: &str, bin: &Path) -> String {
+    let kept: Vec<&str> = path.split(';').filter(|e| !same(e.trim(), bin)).collect();
+    kept.join(";")
 }
 
 const NODE_CA: &str = "NODE_EXTRA_CA_CERTS";
@@ -352,6 +362,24 @@ mod tests {
         assert!(!same(r"C:\ZenLocal\bin2", bin));
         let found: Vec<_> = entries(r"C:\a;;  C:\ZenLocal\bin ;").collect();
         assert_eq!(found, [r"C:\a", r"C:\ZenLocal\bin"]);
+    }
+
+    #[test]
+    fn turning_php_off_gives_back_the_same_path() {
+        let bin = Path::new(r"C:\ZenLocal\bin");
+        // The first is a new Windows account's PATH, trailing separator included.
+        for path in [
+            r"%USERPROFILE%\AppData\Local\Microsoft\WindowsApps;",
+            r"C:\a",
+            r"C:\a;;",
+            ";",
+            "",
+        ] {
+            let added = with(path, bin);
+            assert!(entries(&added).any(|e| same(e, bin)), "{added}");
+            assert!(!added.contains(";;") || path.contains(";;"), "{added}");
+            assert_eq!(without(&added, bin), path, "{added}");
+        }
     }
 
     #[test]
