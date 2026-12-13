@@ -1010,27 +1010,27 @@ async fn pick_folder(app: AppHandle, state: State<'_, AppState>) -> Result<Optio
         .map(|p| p.display().to_string()))
 }
 
-/// The name is lowercased because Apache maps the lowercased host to www/shop while
-/// Windows reports the real www/Shop, and on Laravel mod_rewrite turns that mismatch
-/// into a 400.
 fn new_project_dir(state: &AppState, name: &str) -> Result<PathBuf, String> {
     let name = &name.trim().to_ascii_lowercase();
-    let valid = !name.is_empty()
-        && name.len() <= 64
-        && !name.starts_with('.')
-        && name
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c));
-    if !valid || name.ends_with('.') {
-        return Err("Use letters, numbers, dashes, dots or underscores.".into());
+    check_project_name(name)?;
+    let dir = state.www().join(name);
+    if dir.exists() {
+        return Err(format!("There's already a project called {name}."));
+    }
+    Ok(dir)
+}
+
+/// A new project's name becomes its address, so it has to be a lowercase host name. With
+/// capitals Apache's lowercased host and the real folder name differ, which mod_rewrite
+/// answers with a 400. A name like my_blog opens at localhost/my_blog/, and WordPress, which
+/// takes its address from the host alone, breaks there.
+fn check_project_name(name: &str) -> Result<(), String> {
+    if name.len() > 64 || name != name.to_ascii_lowercase() || !hosts::valid(name) {
+        return Err("Use a-z, 0-9 and dashes. The name becomes the project's address.".into());
     }
     // Windows reserves the DOS device names, with or without an extension.
-    let stem = name
-        .split('.')
-        .next()
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-    let reserved = ["con", "prn", "aux", "nul"].contains(&stem.as_str())
+    let stem = name.split('.').next().unwrap_or_default();
+    let reserved = ["con", "prn", "aux", "nul"].contains(&stem)
         || (stem.len() == 4
             && (stem.starts_with("com") || stem.starts_with("lpt"))
             && stem.as_bytes()[3].is_ascii_digit());
@@ -1039,11 +1039,7 @@ fn new_project_dir(state: &AppState, name: &str) -> Result<PathBuf, String> {
             "Windows keeps the name {name} for itself, pick another one."
         ));
     }
-    let dir = state.www().join(name);
-    if dir.exists() {
-        return Err(format!("There's already a project called {name}."));
-    }
-    Ok(dir)
+    Ok(())
 }
 
 #[tauri::command]
@@ -1087,7 +1083,7 @@ struct ProjectInfo {
 async fn project_info(name: String, state: State<'_, AppState>) -> Result<ProjectInfo, String> {
     let dir = project_dir(&state, &name)?;
     let www = state.www();
-    let base = name.to_ascii_lowercase();
+    let base = name.to_ascii_lowercase().replace(['_', ' '], "-");
     let mut copy_name = format!("{base}-copy");
     let mut n = 2;
     while www.join(&copy_name).exists() {
@@ -1846,6 +1842,22 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use std::os::windows::fs::OpenOptionsExt;
+
+    #[test]
+    fn project_names_are_host_names() {
+        for name in ["blog", "my-shop", "my.shop", "shop2"] {
+            assert_eq!(super::check_project_name(name), Ok(()), "{name}");
+        }
+        let too_long = "a".repeat(65);
+        for name in [
+            "my_blog", "My-Shop", "a..b", "-shop", "shop.", "dükkan", "my shop", &too_long,
+        ] {
+            assert!(super::check_project_name(name).is_err(), "{name}");
+        }
+        assert!(super::check_project_name("nul.txt")
+            .unwrap_err()
+            .contains("Windows"));
+    }
 
     // Holds an exclusive handle inside the folder, the way Defender does right after an unpack.
     #[test]

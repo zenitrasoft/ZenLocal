@@ -1029,15 +1029,15 @@ function openNewProject() {
   newProject.showModal();
 }
 
-// Folder names are kept lowercase so they match the hostname.
-function lowerCase(input: HTMLInputElement) {
+// The folder name becomes the project's host name.
+function toHostName(input: HTMLInputElement) {
   const at = input.selectionStart;
-  input.value = input.value.toLowerCase();
+  input.value = input.value.toLowerCase().replace(/[\s_]/g, '-');
   input.setSelectionRange(at, at);
 }
 
 projectName.addEventListener('input', () => {
-  lowerCase(projectName);
+  toHostName(projectName);
   updateProjectPath();
 });
 for (const radio of newProject.querySelectorAll('[name="starter"]')) radio.addEventListener('change', updateProjectPath);
@@ -1072,8 +1072,8 @@ newProject.querySelector('form')!.addEventListener('submit', async (e) => {
   const name = projectName.value.trim();
   if (starter() !== 'blank') {
     // Same checks as the backend, so the error shows up before the dialog closes.
-    if (!/^[A-Za-z0-9_][A-Za-z0-9._-]{0,63}$/.test(name)) {
-      $('#project-error').textContent = 'Use letters, numbers, dashes, dots or underscores.';
+    if (name.length > 64 || !/^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$/.test(name)) {
+      $('#project-error').textContent = "Use a-z, 0-9 and dashes. The name becomes the project's address.";
       return;
     }
     if (status?.projects.some((p) => p.name.toLowerCase() === name.toLowerCase())) {
@@ -1452,7 +1452,7 @@ async function projectInfo(name: string) {
 
 const copyDialog = $<HTMLDialogElement>('#copy-project');
 const copyName = $<HTMLInputElement>('#copy-name');
-copyName.addEventListener('input', () => lowerCase(copyName));
+copyName.addEventListener('input', () => toHostName(copyName));
 let copying: { name: string; info: ProjectInfo } | null = null;
 
 $('#menu-copy').addEventListener('click', async () => {
