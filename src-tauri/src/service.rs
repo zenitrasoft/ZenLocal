@@ -569,6 +569,57 @@ mod tests {
 
     #[test]
     #[ignore = "needs Apache and PHP from `npm run fetch-stack`"]
+    fn projects_behave_as_on_a_host() {
+        let root = std::env::temp_dir().join("zenlocal-hosting");
+        let _ = fs::remove_dir_all(&root);
+        let paths = Paths::new(
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../stack"),
+            root.clone(),
+        );
+        let settings = Settings {
+            http_port: 8086,
+            ..Default::default()
+        };
+        // WordPress shows E_WARNING even with WP_DEBUG off, and a plugin's warning before a
+        // redirect must not swallow it.
+        let blog = root.join("www").join("blog");
+        fs::create_dir_all(&blog).unwrap();
+        fs::write(
+            blog.join("index.php"),
+            "<?php $a = []; echo $a['missing']; header('Location: /done');",
+        )
+        .unwrap();
+        // Opcache's shared memory clashes with the PHP of a running ZenLocal.
+        fs::create_dir_all(paths.conf().join("php.d")).unwrap();
+        fs::write(
+            paths.conf().join("php.d").join("test.ini"),
+            "opcache.enable = 0\n",
+        )
+        .unwrap();
+
+        let mut services = Services::default();
+        services.start(Service::Apache, &paths, &settings).unwrap();
+        let pages = [("blog.localhost", "/", "Location: /done")];
+        let responses: Vec<String> = pages
+            .iter()
+            .map(|(host, path, _)| get(8086, host, path))
+            .collect();
+        services.stop_all(&paths);
+
+        let failed: Vec<String> = pages
+            .iter()
+            .zip(&responses)
+            .filter(|((_, _, marker), res)| !res.contains(marker))
+            .map(|((host, path, marker), res)| {
+                format!("{host}{path} is missing {marker:?}:\n{res}")
+            })
+            .collect();
+        assert!(failed.is_empty(), "{}", failed.join("\n\n"));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    #[ignore = "needs Apache and PHP from `npm run fetch-stack`"]
     fn a_shared_project_answers_its_address_only() {
         // A dot folder above the project mustn't hide the whole project, and the rest has to
         // be escaped in a regex.
