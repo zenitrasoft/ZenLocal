@@ -1260,19 +1260,7 @@ async fn open(target: String, app: AppHandle, state: State<'_, AppState>) -> Res
         {
             tld = "localhost";
         }
-        // The certificate's SANs and the project vhosts are generated when Apache starts. A
-        // folder added since then needs a restart.
-        let uncovered = settings.https && !ssl::covers(&state.paths, name);
-        let own_vhost = config::own_vhost(&state.www(), name);
-        if hosts::valid(name) && (uncovered || own_vhost) {
-            let mut services = state.services.lock().unwrap();
-            if services.is_running(Service::Apache) && (uncovered || !services.has_vhost(name)) {
-                services.stop(Service::Apache, &state.paths);
-                services
-                    .start(Service::Apache, &state.paths, &settings)
-                    .map_err(|e| e.message)?;
-            }
-        }
+        restart_for(&state, &settings, &[name.to_string()])?;
         return opener
             .open_url(
                 format!("{}{page}", project_url(name, tld, &settings)),
@@ -1451,6 +1439,66 @@ async fn recover_database(state: State<'_, AppState>) -> Result<String, StartErr
         "MariaDB is running again with the backup from {label}. The old data is in {}.",
         aside.display()
     ))
+}
+
+/// The certificate's SANs and the project vhosts are generated when Apache starts, so a
+/// folder added since then needs a restart. Returns the folders Apache was restarted for.
+fn restart_for(
+    state: &AppState,
+    settings: &Settings,
+    names: &[String],
+) -> Result<Vec<String>, String> {
+    let www = settings.www(&state.paths);
+    let candidates: Vec<(&String, bool)> = names
+        .iter()
+        .filter(|name| hosts::valid(name))
+        .map(|name| (name, settings.https && !ssl::covers(&state.paths, name)))
+        .filter(|(name, uncovered)| *uncovered || config::own_vhost(&www, name))
+        .collect();
+    if candidates.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut services = state.services.lock().unwrap();
+    if !services.is_running(Service::Apache) {
+        return Ok(Vec::new());
+    }
+    let stale: Vec<String> = candidates
+        .into_iter()
+        .filter(|(name, uncovered)| *uncovered || !services.has_vhost(name))
+        .map(|(name, _)| name.clone())
+        .collect();
+    if !stale.is_empty() {
+        services.stop(Service::Apache, &state.paths);
+        services
+            .start(Service::Apache, &state.paths, settings)
+            .map_err(|e| e.message)?;
+    }
+    Ok(stale)
+}
+
+/// Opening a project from the panel restarts Apache for a new folder, but its address can
+/// also come from a bookmark or an editor. Until a restart, a folder with capitals gets a
+/// 400 and a Laravel app its project root instead of public.
+fn watch_new_projects(app: AppHandle) {
+    // A folder that still looks new after its restart, such as one the certificate can't
+    // cover, mustn't restart Apache every round.
+    let mut tried: Vec<String> = Vec::new();
+    loop {
+        thread::sleep(Duration::from_secs(2));
+        let state = app.state::<AppState>();
+        if !state.services.lock().unwrap().is_running(Service::Apache) {
+            continue;
+        }
+        let settings = state.settings.lock().unwrap().clone();
+        let names = projects(&settings.www(&state.paths));
+        tried.retain(|name| names.contains(name));
+        let new: Vec<String> = names.into_iter().filter(|n| !tried.contains(n)).collect();
+        // A failed restart leaves Apache stopped, as the panel shows. Starting it again
+        // reports the error.
+        if let Ok(restarted) = restart_for(&state, &settings, &new) {
+            tried.extend(restarted);
+        }
+    }
 }
 
 fn daily_backups(app: AppHandle) {
@@ -1795,6 +1843,8 @@ fn open_app(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
 
     let handle = app.handle().clone();
     thread::spawn(move || daily_backups(handle));
+    let handle = app.handle().clone();
+    thread::spawn(move || watch_new_projects(handle));
 
     build_tray(app)?;
     if !std::env::args().any(|a| a == MINIMIZED_ARG) {
@@ -1953,5 +2003,83 @@ mod tests {
         letting_go.join().unwrap();
         assert!(root.join("8.5.13").join("php.exe").exists());
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    #[ignore = "needs Apache and PHP from `npm run fetch-stack`"]
+    fn folders_added_while_apache_runs_get_their_vhost() {
+        use super::*;
+        use crate::service::tests::get;
+
+        let root = std::env::temp_dir().join("zenlocal-added");
+        let _ = fs::remove_dir_all(&root);
+        let www = root.join("www");
+        fs::create_dir_all(&www).unwrap();
+        let paths = Paths::new(
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../stack"),
+            root.clone(),
+        );
+        // Opcache's shared memory clashes with the PHP of a running ZenLocal.
+        fs::create_dir_all(paths.conf().join("php.d")).unwrap();
+        fs::write(
+            paths.conf().join("php.d").join("test.ini"),
+            "opcache.enable = 0\n",
+        )
+        .unwrap();
+        let settings = Settings {
+            http_port: 8088,
+            ..Default::default()
+        };
+        let state = AppState {
+            paths,
+            versions: HashMap::new(),
+            settings: Mutex::new(settings.clone()),
+            services: Mutex::new(Services::default()),
+            backup: Mutex::new(()),
+            backup_error: Mutex::new(None),
+            hosts_declined: AtomicBool::new(false),
+            downloaded: Mutex::new(None),
+            releases: Mutex::default(),
+        };
+        state
+            .services
+            .lock()
+            .unwrap()
+            .start(Service::Apache, &state.paths, &settings)
+            .unwrap();
+
+        let front =
+            "RewriteEngine On\nRewriteCond %{REQUEST_FILENAME} !-f\nRewriteRule ^ index.php [L]\n";
+        fs::create_dir_all(www.join("ShopApi")).unwrap();
+        fs::write(www.join("ShopApi").join(".htaccess"), front).unwrap();
+        fs::write(
+            www.join("ShopApi").join("index.php"),
+            "<?php echo 'ShopApi route ', $_SERVER['REQUEST_URI'];",
+        )
+        .unwrap();
+        fs::create_dir_all(www.join("shop").join("public")).unwrap();
+        fs::write(
+            www.join("shop").join("public").join("index.php"),
+            "<?php echo 'from public';",
+        )
+        .unwrap();
+        fs::create_dir_all(www.join("blog")).unwrap();
+        fs::write(www.join("blog").join("index.php"), "<?php echo 'blog';").unwrap();
+
+        let before = get(8088, "shopapi.localhost", "/products/1");
+        let names = projects(&www);
+        let first = restart_for(&state, &settings, &names);
+        let after = get(8088, "shopapi.localhost", "/products/1");
+        let shop = get(8088, "shop.localhost", "/");
+        let second = restart_for(&state, &settings, &names);
+        state.services.lock().unwrap().stop_all(&state.paths);
+
+        assert!(before.starts_with("HTTP/1.1 400"), "{before}");
+        assert_eq!(first, Ok(vec!["shop".to_string(), "ShopApi".to_string()]));
+        assert!(after.contains("ShopApi route /products/1"), "{after}");
+        assert!(shop.contains("from public"), "{shop}");
+        // Both have their vhosts now, so Apache isn't restarted again.
+        assert_eq!(second, Ok(Vec::new()));
+        let _ = fs::remove_dir_all(&root);
     }
 }

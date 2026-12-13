@@ -482,13 +482,13 @@ fn last_lines(path: &Path, n: usize) -> Option<String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::io::Write;
     use std::net::TcpStream;
     use std::path::PathBuf;
 
-    fn get(port: u16, host: &str, path: &str) -> String {
+    pub(crate) fn get(port: u16, host: &str, path: &str) -> String {
         let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
         write!(s, "GET {path} HTTP/1.0\r\nHost: {host}\r\n\r\n").unwrap();
         let mut body = String::new();
