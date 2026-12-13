@@ -1,6 +1,6 @@
 [package]
 name = "zenlocal"
-version = "1.0.1"
+version = "1.0.2"
 description = "Local Apache, PHP and MariaDB server for Windows"
 authors = ["ZenitraSoft"]
 license = "GPL-3.0-only"

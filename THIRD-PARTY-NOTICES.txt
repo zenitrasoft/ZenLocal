@@ -1,4 +1,4 @@
-ZenLocal 1.0.1 third-party notices
+ZenLocal 1.0.2 third-party notices
 
 ZenLocal is licensed under the GNU General Public License v3.0 only, see LICENSE.
 It ships the programs below, each under its own license, and is built from the
@@ -24,13 +24,13 @@ MariaDB Server 12.3.4
   License: GPL-2.0
   Windows build by the MariaDB Foundation
   Source: https://archive.mariadb.org/mariadb-12.3.4/source/mariadb-12.3.4.tar.gz
-  Also attached to this release: https://github.com/zenitrasoft/ZenLocal/releases/tag/v1.0.1
+  Also attached to this release: https://github.com/zenitrasoft/ZenLocal/releases/tag/v1.0.2
   License text: stack\mariadb\COPYING, stack\mariadb\THIRDPARTY
 
 phpMyAdmin 5.2.3
   License: GPL-2.0
   Source: https://files.phpmyadmin.net/phpMyAdmin/5.2.3/phpMyAdmin-5.2.3-source.tar.xz
-  Also attached to this release: https://github.com/zenitrasoft/ZenLocal/releases/tag/v1.0.1
+  Also attached to this release: https://github.com/zenitrasoft/ZenLocal/releases/tag/v1.0.2
   License text: stack\phpmyadmin\LICENSE
 
 Adminer 6.3.2

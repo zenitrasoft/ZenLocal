@@ -5,7 +5,7 @@ English | [Türkçe](README.tr.md)
 A local PHP server for Windows. Apache, PHP and MariaDB run from one small
 window, and there are no config files to edit by hand.
 
-**[Download ZenLocal 1.0.1](https://github.com/zenitrasoft/ZenLocal/releases/latest)**
+**[Download ZenLocal 1.0.2](https://github.com/zenitrasoft/ZenLocal/releases/latest)**
 for 64-bit Windows 10 and 11. It's free and doesn't need an account.
 
 ![ZenLocal](screenshots/main.png)
