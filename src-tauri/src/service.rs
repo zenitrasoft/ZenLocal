@@ -89,8 +89,8 @@ pub struct Services {
     running: HashMap<Service, Child>,
     crashed: HashSet<Service>,
     exit_codes: HashMap<Service, i32>,
-    /// What the running Apache serves from a web root subfolder.
-    web_roots: Vec<String>,
+    /// The projects the running Apache gives a vhost of their own.
+    vhosts: Vec<String>,
     mailpit: Option<Child>,
     /// Why Mailpit isn't running alongside Apache.
     mail_problem: Option<String>,
@@ -114,10 +114,9 @@ impl Services {
         }
     }
 
-    pub fn serves_web_root(&self, project: &str) -> bool {
-        self.web_roots
-            .iter()
-            .any(|p| p.eq_ignore_ascii_case(project))
+    /// Exact, since the vhost names the folder as it was spelled when Apache started.
+    pub fn has_vhost(&self, project: &str) -> bool {
+        self.vhosts.iter().any(|p| p == project)
     }
 
     pub fn crashed(&self, svc: Service) -> bool {
@@ -181,7 +180,7 @@ impl Services {
         crate::config::prepare(paths, &settings, site_cert)
             .map_err(|e| StartError::new(svc, crate::io_text(e)))?;
         if svc == Service::Apache {
-            self.web_roots = crate::config::web_root_projects(&settings.www(paths));
+            self.vhosts = crate::config::own_vhost_projects(&settings.www(paths));
         }
 
         let child = match svc {
@@ -580,6 +579,18 @@ mod tests {
             http_port: 8086,
             ..Default::default()
         };
+        // A git clone keeps the repository's capitals. Laravel and WordPress permalinks send
+        // every route through mod_rewrite to a front controller.
+        let front =
+            "RewriteEngine On\nRewriteCond %{REQUEST_FILENAME} !-f\nRewriteRule ^ index.php [L]\n";
+        for (name, sub) in [("ShopApi", ""), ("ShopApp", "public")] {
+            let dir = root.join("www").join(name).join(sub);
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join(".htaccess"), front).unwrap();
+            let php = format!("<?php echo '{name} route ', $_SERVER['REQUEST_URI'];");
+            fs::write(dir.join("index.php"), php).unwrap();
+        }
+        fs::write(root.join("www").join("ShopApp").join("artisan"), "").unwrap();
         // WordPress shows E_WARNING even with WP_DEBUG off, and a plugin's warning before a
         // redirect must not swallow it.
         let blog = root.join("www").join("blog");
@@ -599,7 +610,16 @@ mod tests {
 
         let mut services = Services::default();
         services.start(Service::Apache, &paths, &settings).unwrap();
-        let pages = [("blog.localhost", "/", "Location: /done")];
+        let pages = [
+            (
+                "shopapi.localhost",
+                "/products/1",
+                "ShopApi route /products/1",
+            ),
+            ("shopapi.test", "/", "ShopApi route /"),
+            ("shopapp.localhost", "/login", "ShopApp route /login"),
+            ("blog.localhost", "/", "Location: /done"),
+        ];
         let responses: Vec<String> = pages
             .iter()
             .map(|(host, path, _)| get(8086, host, path))
@@ -832,10 +852,7 @@ mod tests {
         services.start(Service::Apache, &paths, &settings).unwrap();
         let apache_v6 =
             !crate::config::ipv6_loopback() || TcpStream::connect(("::1", 8081)).is_ok();
-        let web_roots = (
-            services.serves_web_root("Laravel"),
-            services.serves_web_root("legacy"),
-        );
+        let vhosts = (services.has_vhost("laravel"), services.has_vhost("legacy"));
 
         // Adminer has no auto-login, so reaching its login page is enough.
         let www = root.join("www").display().to_string().replace('\\', "/");
@@ -888,7 +905,7 @@ mod tests {
         }
         assert_eq!(unread, Some(1), "Mailpit should have caught the mail");
         assert!(apache_v6, "Apache listens on ::1 too");
-        assert_eq!(web_roots, (true, false));
+        assert_eq!(vhosts, (true, false));
         assert!(
             log.contains("Shutdown complete"),
             "MariaDB didn't shut down cleanly:\n{log}"

@@ -1240,15 +1240,13 @@ async fn open(target: String, app: AppHandle, state: State<'_, AppState>) -> Res
         {
             tld = "localhost";
         }
-        // The certificate's SANs and the web root vhosts are generated when Apache starts. A
+        // The certificate's SANs and the project vhosts are generated when Apache starts. A
         // folder added since then needs a restart.
         let uncovered = settings.https && !ssl::covers(&state.paths, name);
-        let web_root = config::web_root(&state.www().join(name)).is_some();
-        if hosts::valid(name) && (uncovered || web_root) {
+        let own_vhost = config::own_vhost(&state.www(), name);
+        if hosts::valid(name) && (uncovered || own_vhost) {
             let mut services = state.services.lock().unwrap();
-            if services.is_running(Service::Apache)
-                && (uncovered || !services.serves_web_root(name))
-            {
+            if services.is_running(Service::Apache) && (uncovered || !services.has_vhost(name)) {
                 services.stop(Service::Apache, &state.paths);
                 services
                     .start(Service::Apache, &state.paths, &settings)

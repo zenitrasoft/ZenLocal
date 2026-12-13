@@ -554,12 +554,12 @@ fn vars(paths: &Paths, settings: &Settings) -> Vec<(&'static str, String)> {
         ("{https_port}", settings.https_port.to_string()),
         ("{listen_https}", listen(settings.https_port)),
         (
-            "{web_roots}",
-            web_root_vhosts(&www, settings.http_port, false),
+            "{project_vhosts}",
+            project_vhosts(&www, settings.http_port, false),
         ),
         (
-            "{web_roots_ssl}",
-            web_root_vhosts(&www, settings.https_port, true),
+            "{project_vhosts_ssl}",
+            project_vhosts(&www, settings.https_port, true),
         ),
         (
             "{db_bind}",
@@ -619,25 +619,33 @@ pub fn web_root(project: &Path) -> Option<&'static str> {
         .find(|dir| project.join(dir).join("index.php").is_file())
 }
 
-/// The projects that get a vhost of their own for their web root.
-pub fn web_root_projects(www: &Path) -> Vec<String> {
+/// Whether a project needs a vhost of its own rather than the *.localhost one: for its web
+/// root, or for capitals in its folder name. Apache maps the lowercased host to www/shopapi
+/// while Windows reports the real www/ShopApi, and mod_rewrite turns that mismatch into a 400.
+pub fn own_vhost(www: &Path, name: &str) -> bool {
+    crate::hosts::valid(name)
+        && (name.bytes().any(|b| b.is_ascii_uppercase()) || web_root(&www.join(name)).is_some())
+}
+
+pub fn own_vhost_projects(www: &Path) -> Vec<String> {
     crate::projects(www)
         .into_iter()
-        .filter(|name| crate::hosts::valid(name) && web_root(&www.join(name)).is_some())
+        .filter(|name| own_vhost(www, name))
         .collect()
 }
 
 /// These have to come before the *.localhost vhost, which would match first.
-fn web_root_vhosts(www: &Path, port: u16, ssl: bool) -> String {
+fn project_vhosts(www: &Path, port: u16, ssl: bool) -> String {
     let mut conf = String::new();
-    for name in web_root_projects(www) {
+    for name in own_vhost_projects(www) {
         let dir = www.join(&name);
-        let Some(sub) = web_root(&dir) else {
-            continue;
+        let root = match web_root(&dir) {
+            Some(sub) => slash(&dir.join(sub)),
+            None => slash(&dir),
         };
+        let host = name.to_ascii_lowercase();
         conf.push_str(&format!(
-            "\n<VirtualHost *:{port}>\n    ServerName {name}.localhost\n    ServerAlias {name}.test\n    DocumentRoot \"{}/{sub}\"\n{}</VirtualHost>\n",
-            slash(&dir),
+            "\n<VirtualHost *:{port}>\n    ServerName {host}.localhost\n    ServerAlias {host}.test\n    DocumentRoot \"{root}\"\n{}</VirtualHost>\n",
             if ssl { "    SSLEngine on\n" } else { "" }
         ));
     }
@@ -733,7 +741,7 @@ mod tests {
     }
 
     #[test]
-    fn framework_projects_are_served_from_their_web_root() {
+    fn some_projects_get_a_vhost_of_their_own() {
         let www = std::env::temp_dir().join("zenlocal-web-root-test");
         let _ = fs::remove_dir_all(&www);
         let project = |name: &str, files: &[&str]| {
@@ -749,18 +757,21 @@ mod tests {
         let legacy = project("legacy", &["index.php", "public/index.php"]);
         let assets = project("assets", &["index.html", "public/index.php"]);
         let plain = project("plain", &["about.php"]);
+        let clone = project("ShopApi", &["index.php"]);
 
         assert_eq!(web_root(&laravel), Some("public"));
         assert_eq!(web_root(&drupal), Some("web"));
         assert_eq!(web_root(&legacy), None);
         assert_eq!(web_root(&assets), None);
         assert_eq!(web_root(&plain), None);
-        assert_eq!(web_root_projects(&www), ["drupal", "laravel"]);
+        assert_eq!(own_vhost_projects(&www), ["drupal", "laravel", "ShopApi"]);
 
-        let conf = web_root_vhosts(&www, 8443, true);
+        let conf = project_vhosts(&www, 8443, true);
         assert!(conf.contains("ServerName laravel.localhost"), "{conf}");
         assert!(conf.contains(&format!("DocumentRoot \"{}/public\"", slash(&laravel))));
-        assert_eq!(conf.matches("SSLEngine on").count(), 2);
+        assert!(conf.contains("ServerName shopapi.localhost"), "{conf}");
+        assert!(conf.contains(&format!("DocumentRoot \"{}\"", slash(&clone))));
+        assert_eq!(conf.matches("SSLEngine on").count(), 3);
         let _ = fs::remove_dir_all(&www);
     }
 
