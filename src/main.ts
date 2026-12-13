@@ -596,7 +596,32 @@ async function openShare(name: string) {
       : '';
   $('#share-note').textContent = note;
   $('#share-note').hidden = !note;
+  $('#share-firewall').hidden = true;
   shareDialog.showModal();
+  if (url) checkFirewall(name);
+}
+
+async function checkFirewall(name: string) {
+  const profile = await invoke<string | null>('share_blocked').catch(() => null);
+  if (!profile || sharing !== name || !shareDialog.open) return;
+  const box = $('#share-firewall');
+  box.replaceChildren(
+    `Windows Firewall blocks Apache on this ${profile.toLowerCase()} network, so the address doesn't open on other devices.`,
+    document.createElement('br'),
+    button('Allow Apache', allowSharing),
+  );
+  box.hidden = false;
+}
+
+async function allowSharing() {
+  const box = $('#share-firewall');
+  box.textContent = 'Waiting for Windows to allow the change...';
+  try {
+    await invoke('allow_sharing');
+    box.textContent = 'Apache is allowed now. Open the address on the phone again.';
+  } catch (e) {
+    box.textContent = String(e);
+  }
 }
 
 $('#share-stop').addEventListener('click', () => {

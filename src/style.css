@@ -1576,6 +1576,10 @@ dialog .ports label {
   color: var(--warn);
 }
 
+#share-firewall button {
+  margin-top: 6px;
+}
+
 .error {
   margin: 8px 0 0;
   color: var(--danger);

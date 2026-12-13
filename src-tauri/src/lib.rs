@@ -1,6 +1,7 @@
 mod acl;
 mod backup;
 mod config;
+mod firewall;
 mod hosts;
 mod mail;
 mod node;
@@ -382,6 +383,29 @@ async fn share_project(name: String, state: State<'_, AppState>) -> Result<Share
         fixed_address: fs::read_to_string(wp_config)
             .is_ok_and(|c| c.contains("WP_HOME") && !c.contains("HTTP_HOST")),
     })
+}
+
+/// Called after the share dialog opens, since asking the firewall takes a few seconds.
+#[tauri::command]
+async fn share_blocked(state: State<'_, AppState>) -> Result<Option<String>, String> {
+    let httpd = firewall::httpd(&state.paths);
+    let blocked = tauri::async_runtime::spawn_blocking(move || {
+        share::lan_ip().and_then(|ip| firewall::blocking_profile(&httpd, ip))
+    });
+    Ok(blocked.await.unwrap_or(None))
+}
+
+#[tauri::command]
+async fn allow_sharing(state: State<'_, AppState>) -> Result<(), String> {
+    let httpd = firewall::httpd(&state.paths);
+    tauri::async_runtime::spawn_blocking(move || {
+        match share::lan_ip().and_then(|ip| firewall::blocking_profile(&httpd, ip)) {
+            Some(profile) => firewall::allow(&httpd, &profile),
+            None => Ok(()),
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -1792,6 +1816,8 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             status,
             share_project,
+            share_blocked,
+            allow_sharing,
             unshare_project,
             start,
             stop,

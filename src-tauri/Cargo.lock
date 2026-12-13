@@ -5524,6 +5524,7 @@ dependencies = [
 name = "zenlocal"
 version = "1.0.1"
 dependencies = [
+ "base64 0.23.1",
  "chrono",
  "iana-time-zone",
  "qrcode",
