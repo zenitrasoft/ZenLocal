@@ -664,7 +664,7 @@ mod tests {
     fn big_sql_files_import_in_pieces() {
         let paths = temp_paths("zenlocal-import-test");
         let settings = Settings {
-            db_port: 3317,
+            db_port: 3321,
             ..Default::default()
         };
         let mut services = Services::default();
